@@ -18,7 +18,7 @@ function toColorInputValue(color: string, fallback = '#668b9b'): string {
   return fallback
 }
 const Presets = styled(GraphPanel)`
-  input[type=color] { padding: 3px; width: 38px; height: 30px; border: 1px solid var(--pure-chrome-line, #dce1e5); border-radius: 6px; background: var(--pure-chrome-surface, white); }
+  input[type=color] { padding: 3px; width: 38px; height: 30px; border: 1px solid var(--pure-chrome-line, #dce1e5); border-radius: 6px; background: var(--pure-chrome-surface, var(--n-sheet)); }
   ${enterprise} & input[type=color] { border-radius: 2px; }
 `
 const KEY = 'puregraph:style-presets'

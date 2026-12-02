@@ -136,6 +136,9 @@ const Root = styled.div`
   color: var(--platform-colors-text, #29333d);
   font-family: var(--platform-typography-font-family, system-ui);
   font-size: var(--pure-chrome-ui-size, 13px);
+
+  /* Neither the bar nor the workspace may push the page wider than the window. */
+  > * { min-width: 0; }
 `
 
 // The status + actions bar is the 36px editor toolbar.
@@ -147,6 +150,10 @@ const Header = styled(EditorToolbar)`
   flex-wrap: nowrap;
   margin: 0 12px 12px;
 
+  }
+  /* Narrow: the actions wrap under the status rather than running off the edge. */
+  @media (max-width: 768px) {
+    && { flex-wrap: wrap; height: auto; row-gap: 6px; }
   }
 `
 
@@ -172,6 +179,12 @@ const Actions = styled.div`
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+
+  @media (max-width: 768px) {
+    flex-shrink: 1;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
 `
 
 // The primary control: the accent, used once per row.
@@ -206,6 +219,11 @@ const Button = styled.button`
     box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.18), 0 1px 2px rgb(0 0 0 / 0.24);
   }
   ${enterprise} &:hover:not(:disabled) { filter: none; border-color: var(--p-deep); background: var(--p-deep); }
+
+  /* Touch: every app button (and the ghost and toggle buttons built on it) is 44px to press. */
+  @media (pointer: coarse), (max-width: 768px) {
+    min-height: 44px;
+  }
 `
 
 const GhostButton = styled(Button)`
@@ -233,6 +251,10 @@ const PanelToggle = styled(GhostButton)`
   justify-content: center;
   width: 32px;
   padding: 0;
+
+  @media (pointer: coarse), (max-width: 768px) {
+    width: 44px;
+  }
 `
 
 const Navigation = styled.nav`
@@ -251,7 +273,7 @@ const Navigation = styled.nav`
     font-size: 12px;
   }
   button[aria-pressed='true'] {
-    background: var(--pure-chrome-surface, white);
+    background: var(--pure-chrome-surface, var(--n-sheet));
     border-color: var(--pure-chrome-line, #dce1e5);
     box-shadow: 0 1px 3px #0000000a;
     font-weight: 600;
@@ -265,6 +287,13 @@ const Navigation = styled.nav`
   ${enterprise} && button { border-color: transparent; border-radius: 3px; background: transparent; box-shadow: none; color: var(--n-soft); font-weight: 500; }
   ${enterprise} && button:hover:not([aria-pressed='true']) { border-color: transparent; background: var(--n-hover); color: var(--n-ink); }
   ${enterprise} && button[aria-pressed='true'] { border-color: transparent; background: var(--p-chosen); box-shadow: var(--p-chosen-edge); color: var(--n-ink); font-weight: 600; }
+  @media (pointer: coarse), (max-width: 768px) {
+    ${enterprise} && button { min-height: 44px; }
+  }
+  /* Six tabs in a phone's width: two rows of three rather than six slivers. */
+  @media (max-width: 480px) {
+    ${enterprise} & { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
 `
 
 const Workspace = styled.div`
@@ -282,6 +311,13 @@ const Workspace = styled.div`
   min-height: 0;
   /* Closed controls give the whole width to the graph. */
   &[data-controls-hidden='true'] { grid-template-columns: minmax(0, 1fr); }
+  /* A phone: one column, the graph first and the controls below it at full width. */
+  @media (max-width: 480px) {
+    &&, &&[data-controls-hidden='true'] {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr) auto;
+    }
+  }
 `
 
 // Give graph tables and controls room while keeping the canvas primary.
@@ -302,6 +338,16 @@ const Panel = styled(AppSidebar)`
 
   }
   &&[hidden] { display: none; }
+  /* Stacked under the graph on a phone: full width, and never more than half the height so the graph keeps the room. */
+  @media (max-width: 480px) {
+    && {
+      order: 2;
+      width: 100%;
+      max-height: 50dvh;
+      padding-top: 0;
+      border-top: 1px solid var(--n-line, var(--pure-chrome-line));
+    }
+  }
 `
 
 const Section = styled.section`
@@ -322,6 +368,8 @@ const PaneWidth = styled.label`
   color: var(--pure-chrome-muted, #67727d);
   font-size: 12px;
   input { width: 100%; margin: 0; accent-color: var(--p-text, var(--pure-chrome-accent)); }
+  /* Stacked, the controls are already the full width: nothing to set. */
+  @media (max-width: 480px) { display: none; }
 `
 
 // The sidebar already carries the inset, so section labels sit flush.
@@ -396,13 +444,13 @@ const Summary = styled(SidebarSectionLabel).attrs({ as: 'summary' })`
 
 const ColorRow = styled.div`
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 `
 
 const TwoCol = styled.div`
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
 `
 
@@ -486,6 +534,11 @@ const GraphHost = styled.main`
   border-radius: 12px;
   overflow: hidden;
   ${enterprise} & { border-radius: var(--pure-chrome-radius, 3px); }
+  @media (max-width: 480px) {
+    order: 1;
+    min-height: 240px;
+    margin: 0 12px 12px;
+  }
 `
 
 const GraphCanvas = styled.div`
@@ -519,7 +572,7 @@ const ZoomControls = styled.div`
   padding: 3px;
   border: 1px solid var(--pure-chrome-line, #dce1e5);
   border-radius: 8px;
-  background: var(--pure-chrome-surface, white);
+  background: var(--pure-chrome-surface, var(--n-sheet));
   box-shadow: 0 2px 8px rgb(0 0 0 / 0.08);
   button {
     min-height: 26px;
@@ -539,6 +592,9 @@ const ZoomControls = styled.div`
     background: var(--pure-chrome-hover, #e8eeee);
   }
   ${enterprise} & { border-radius: var(--pure-chrome-radius, 3px); }
+  @media (pointer: coarse), (max-width: 768px) {
+    button { min-height: 44px; min-width: 44px; }
+  }
 `
 
 const CanvasFloatingBar = styled.div`
@@ -553,7 +609,7 @@ const CanvasFloatingBar = styled.div`
   padding: 5px 8px;
   border: 1px solid var(--pure-chrome-line, #dce1e5);
   border-radius: 8px;
-  background: var(--pure-chrome-surface, white);
+  background: var(--pure-chrome-surface, var(--n-sheet));
   color: var(--platform-colors-text, #29333d);
   box-shadow: 0 2px 10px rgb(0 0 0 / 0.1);
   font-size: 12px;
@@ -564,7 +620,7 @@ const CanvasFloatingBar = styled.div`
     padding: 3px 7px;
     border: 1px solid var(--pure-chrome-line, #dce1e5);
     border-radius: 5px;
-    background: var(--pure-chrome-paper, white);
+    background: var(--pure-chrome-paper, var(--n-sheet));
     color: inherit;
     font: inherit;
   }
@@ -573,7 +629,7 @@ const CanvasFloatingBar = styled.div`
     padding: 0 8px;
     border: 1px solid var(--pure-chrome-line, #dce1e5);
     border-radius: 5px;
-    background: var(--pure-chrome-surface, white);
+    background: var(--pure-chrome-surface, var(--n-sheet));
     color: inherit;
     font: inherit;
     cursor: pointer;
@@ -582,6 +638,15 @@ const CanvasFloatingBar = styled.div`
     background: var(--pure-chrome-hover, #e8eeee);
   }
   ${enterprise} & { border-radius: var(--pure-chrome-radius, 3px); }
+  /* Narrow: the search bar wraps inside the canvas instead of running past it. */
+  @media (max-width: 768px) {
+    flex-wrap: wrap;
+    input { flex: 1 1 120px; min-width: 0; max-width: none; }
+  }
+  @media (pointer: coarse), (max-width: 768px) {
+    input, button { min-height: 44px; }
+    input { font-size: 16px; }
+  }
 `
 
 const ThreeCol = styled.div`

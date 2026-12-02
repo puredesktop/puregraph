@@ -20,7 +20,7 @@ const MetricCard = styled.div`
   border: 1px solid var(--pure-chrome-line, #dce1e5);
   border-radius: 6px;
   padding: 6px 8px;
-  background: var(--pure-chrome-surface, white);
+  background: var(--pure-chrome-surface, var(--n-sheet));
   strong { display: block; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
   span { font-size: 11px; color: var(--pure-chrome-muted, #67727d); }
 `

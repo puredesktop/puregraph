@@ -12,11 +12,12 @@ const Notice = styled(GraphPanel)`
   padding: 12px 16px;
   border: 1px solid var(--pure-chrome-line, #dce1e5);
   border-radius: 10px;
-  background: var(--pure-chrome-surface, white);
+  background: var(--pure-chrome-surface, var(--n-sheet));
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   strong { display: block; margin-bottom: 3px; }
   ${enterprise} & { border-radius: var(--pure-chrome-radius, 3px); }
+  @media (max-width: 480px) { grid-template-columns: minmax(0, 1fr); }
 `
 const Dialog = styled.dialog`
   width: min(960px, calc(100vw - 48px));
@@ -26,16 +27,24 @@ const Dialog = styled.dialog`
   padding: 24px;
   border: 1px solid var(--pure-chrome-line, #dce1e5);
   border-radius: 16px;
-  background: var(--pure-chrome-paper, white);
+  background: var(--pure-chrome-paper, var(--n-sheet));
   color: var(--platform-colors-text, #29333d);
   font: inherit;
   box-shadow: 0 20px 80px #0003;
   &::backdrop { background: #14202d66; }
   h2 { font-size: 20px; }
   button[data-primary]:not(:disabled) { background: var(--pure-chrome-accent, #267b66); color: var(--pure-chrome-on-accent, white); border-color: transparent; }
-  footer { position: sticky; bottom: -24px; padding: 16px 0; background: var(--pure-chrome-paper, white); }
+  footer { position: sticky; bottom: -24px; padding: 16px 0; background: var(--pure-chrome-paper, var(--n-sheet)); }
   ${enterprise} & { border-radius: var(--pure-chrome-radius, 3px); box-shadow: 0 8px 24px #00000026; }
   ${enterprise} & h2 { font-size: 18px; font-weight: 600; }
+  /* A phone: the dialog takes the window less a small margin, and its actions wrap. */
+  @media (max-width: 480px) {
+    width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
+    padding: 16px;
+    footer { bottom: -16px; }
+    footer > * { flex-wrap: wrap; }
+  }
 `
 const Comparison = styled.div`
   display: grid;

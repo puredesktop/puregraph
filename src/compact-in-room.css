@@ -201,3 +201,5 @@ html[data-held-in-room]:has([data-compact-room]):not(#_) body {
   background: light-dark(#ffffff, #1c1c1c);
   font-variant-numeric: tabular-nums;
 }
+
+/* Sepia's warm paper and the narrow/touch measure for the held look live in ui/look.ts (GraphLook). */

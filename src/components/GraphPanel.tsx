@@ -18,7 +18,7 @@ export const GraphPanel = styled.section`
     padding: 7px 9px;
     border: 1px solid var(--pure-chrome-line, #dce1e5);
     border-radius: 7px;
-    background: var(--pure-chrome-surface, white);
+    background: var(--pure-chrome-surface, var(--n-sheet));
   }
   input:not([type=checkbox]), textarea { width: 100%; }
   input[type=checkbox] { margin: 0; accent-color: var(--pure-chrome-accent, #267b66); }
@@ -45,12 +45,19 @@ export const GraphPanel = styled.section`
     button:disabled { border-color: var(--n-fence); background: var(--n-panel); box-shadow: none; color: var(--n-faint); opacity: 1; }
     button[aria-pressed=true] { border-color: transparent; background: var(--p-chosen); box-shadow: var(--p-chosen-edge); }
   }
+
+  /* Touch: buttons and fields 44px to press; text fields 16px so a phone does not zoom. */
+  @media (pointer: coarse), (max-width: 768px) {
+    input:not([type=checkbox]):not([type=color]):not([type=range]):not([type=file]), button, summary { min-height: 44px; }
+    input:not([type=checkbox]):not([type=color]):not([type=range]):not([type=file]), textarea { font-size: 16px; }
+  }
 `
 
 export const ControlRow = styled.div`
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
   > button { flex: 1; }
 `
 
@@ -58,4 +65,5 @@ export const FieldRow = styled.div`
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
+  @media (max-width: 480px) { grid-template-columns: minmax(0, 1fr); }
 `
