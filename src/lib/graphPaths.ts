@@ -51,7 +51,7 @@ export function sanitizeFileName(raw: string, extension: string): string {
     .trim()
     // An export name carrying the other format's extension ("graph.png" asked
     // for as JSON) must not become "graph.png.json".
-    .replace(/\.(png|svg|json|html|csv)$/i, '')
+    .replace(/\.(png|svg|json|html|csv|graphml|gexf)$/i, '')
     .replace(/[^\w.-]+/g, '_')
     .replace(/\.{2,}/g, '_')
     .replace(/^[._]+|[._]+$/g, '')

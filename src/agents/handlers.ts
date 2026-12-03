@@ -102,7 +102,13 @@ export async function loadGraphHandler(
     )
   }
   const parsed = parseGraphInput(data)
-  return ok(JSON.stringify({ ...JSON.parse(await context.loadGraph(parsed.elements, 'agent', { replace: getBoolean(invoke.arguments, 'replace') })), importNotes: parsed.notes }))
+  return ok(JSON.stringify({
+    ...JSON.parse(await context.loadGraph(parsed.elements, 'agent', {
+      replace: getBoolean(invoke.arguments, 'replace'),
+      ...(parsed.directed !== undefined ? { directed: parsed.directed } : {}),
+    })),
+    importNotes: parsed.notes,
+  }))
 }
 
 export async function importGraphFileHandler(
@@ -113,7 +119,13 @@ export async function importGraphFileHandler(
   if (!path) throw new GraphToolError('Provide an absolute path.')
   const data = await context.readGraphFile(path)
   const parsed = parseGraphInput(data)
-  return ok(JSON.stringify({ ...JSON.parse(await context.loadGraph(parsed.elements, path, { replace: getBoolean(invoke.arguments, 'replace') })), importNotes: parsed.notes }))
+  return ok(JSON.stringify({
+    ...JSON.parse(await context.loadGraph(parsed.elements, path, {
+      replace: getBoolean(invoke.arguments, 'replace'),
+      ...(parsed.directed !== undefined ? { directed: parsed.directed } : {}),
+    })),
+    importNotes: parsed.notes,
+  }))
 }
 
 export async function addNodeHandler(

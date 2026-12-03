@@ -61,6 +61,8 @@ export interface GraphContextSummary {
 export interface LoadGraphOptions {
   /** Required when the graph already holds elements. */
   replace?: boolean
+  /** Optional edge direction preserved from GraphML / GEXF imports. */
+  directed?: boolean
 }
 
 export interface PureGraphAgentContext {
