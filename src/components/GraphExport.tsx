@@ -6,15 +6,28 @@ import { GraphPanel, ControlRow, FieldRow } from './GraphPanel'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import styled from 'styled-components'
 import { serializeGraphDocument, type GraphDocument } from '../lib/graphDocument'
+import { exportGEXF, exportGraphML } from '../lib/graphXml'
 import { graphSvg, type GraphExportOptions } from '../canvas/graphExport'
 import { enterprise } from '../enterpriseLook'
+import { IssueNotice } from './GraphReview'
 
 const Panel = styled(GraphPanel)`
-  img { width: 100%; border: 1px solid var(--pure-chrome-line, #dce1e5); border-radius: 8px; background: repeating-conic-gradient(#eef0f2 0% 25%, white 0% 50%) 50% / 16px 16px; }
+  img {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+    border: 1px solid var(--pure-chrome-line, var(--n-line));
+    border-radius: var(--pure-chrome-radius, 3px);
+    background: repeating-conic-gradient(var(--n-hover, #eef0f2) 0% 25%, var(--n-sheet, #ffffff) 0% 50%) 50% / 16px 16px;
+  }
   ${enterprise} & img { border-radius: 2px; }
+  /* Chrome corners stay square in this panel, whichever look the host applies. */
+  && :is(button, input:not([type=checkbox])) { border-radius: var(--pure-chrome-radius, 3px); }
+  input[type=number] { font-variant-numeric: tabular-nums; }
 `
 
-export type GraphUiExportFormat = 'svg' | 'png' | 'json' | 'html' | 'csv-nodes' | 'csv-edges'
+export type GraphUiExportFormat = 'svg' | 'png' | 'json' | 'html' | 'csv-nodes' | 'csv-edges' | 'graphml' | 'gexf'
 
 export function GraphExport({
   document,
@@ -151,6 +164,20 @@ export function GraphExport({
     }
   }
 
+  async function copyXml(format: 'graphml' | 'gexf') {
+    setBusy(true)
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard access is unavailable.')
+      const xml = format === 'graphml' ? exportGraphML(previewDocument) : exportGEXF(previewDocument)
+      await navigator.clipboard.writeText(xml)
+      setMessage(`Copied ${format.toUpperCase()} to clipboard.`)
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <Panel aria-label="Export graph">
       <h2>Export</h2>
@@ -168,6 +195,27 @@ export function GraphExport({
           onValueChange={value => setOptions({ ...options, scope: value as 'all' | 'view' | 'selected' })}
         />
       </label>
+      {!hasNodes && (
+        <IssueNotice>
+          <span role="status">
+            {(options.scope ?? 'all') === 'all' ? (
+              <><strong>Nothing to export yet.</strong> The graph has no nodes; add some in Data, then export.</>
+            ) : (
+              <>
+                <strong>Nothing in this scope.</strong>{' '}
+                {options.scope === 'selected'
+                  ? 'No nodes are selected, so HTML, GraphML, GEXF and CSV exports are unavailable.'
+                  : 'The current filters hide every node, so HTML, GraphML, GEXF and CSV exports are unavailable.'}
+              </>
+            )}
+          </span>
+          {(options.scope ?? 'all') !== 'all' && document.elements.length > 0 && (
+            <button type="button" onClick={() => setOptions({ ...options, scope: 'all' })}>
+              Export the whole graph instead
+            </button>
+          )}
+        </IssueNotice>
+      )}
       <h3>Interactive HTML</h3>
       {!!document.views?.length && (
         <>
@@ -280,6 +328,24 @@ export function GraphExport({
         </button>
         <button type="button" disabled={busy || !previewDocument.elements.length} onClick={() => void copyJson()}>
           Copy JSON
+        </button>
+      </ControlRow>
+      <h3>Network interchange (GraphML / GEXF)</h3>
+      <p>Gephi- and Cytoscape-compatible XML preserving labels, weights, positions, and computed analytics metrics.</p>
+      <ControlRow>
+        <button type="button" disabled={busy || !hasNodes} onClick={() => void save('graphml')}>
+          Save GraphML
+        </button>
+        <button type="button" disabled={busy || !hasNodes} onClick={() => void save('gexf')}>
+          Save GEXF
+        </button>
+      </ControlRow>
+      <ControlRow>
+        <button type="button" disabled={busy || !hasNodes} onClick={() => void copyXml('graphml')}>
+          Copy GraphML
+        </button>
+        <button type="button" disabled={busy || !hasNodes} onClick={() => void copyXml('gexf')}>
+          Copy GEXF
         </button>
       </ControlRow>
       <h3>Spreadsheet tables (CSV)</h3>

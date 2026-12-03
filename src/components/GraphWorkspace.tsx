@@ -18,9 +18,10 @@ import { GraphExport, type GraphUiExportFormat } from './GraphExport'
 import { graphSvg, pngFromGraphSvg, DEFAULT_EXPORT_OPTIONS, type GraphExportOptions } from '../canvas/graphExport'
 import { buildStyle } from '../canvas/graphStyle'
 import { GraphData } from './GraphData'
-import { GraphReview } from './GraphReview'
+import { GraphReview, type CachedGraphAnalytics } from './GraphReview'
 import type { GraphCommand } from '../lib/graphCommands'
 import { graphEdgesCsv, graphNodesCsv } from '../lib/graphCsv'
+import { exportGEXF, exportGraphML } from '../lib/graphXml'
 import cytoscape from 'cytoscape'
 import type {
   Core,
@@ -727,6 +728,7 @@ export function GraphWorkspace({
   commandRef.current = onCommand
   const [graphVersion, setGraphVersion] = useState(0)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [cachedAnalytics, setCachedAnalytics] = useState<CachedGraphAnalytics | null>(null)
   const [documentSessionId, setDocumentSessionId] = useState(0)
   const [zoomPercent, setZoomPercent] = useState(100)
   const [connectMode, setConnectMode] = useState(false)
@@ -791,6 +793,21 @@ export function GraphWorkspace({
     unique.forEach(id => cyRef.current!.getElementById(id).select())
     suppressDocumentChangeRef.current = false
   }, [])
+  const focusElements = useCallback((ids: string[]) => {
+    const unique = [...new Set(ids)]
+    selectElements(unique)
+    const cy = cyRef.current
+    if (!cy || !unique.length) return
+    const collection = cy.collection()
+    for (const id of unique) {
+      const el = cy.getElementById(id)
+      if (el && !el.empty()) collection.merge(el)
+    }
+    if (!collection.empty()) {
+      if (unique.length === 1) cy.center(collection)
+      else cy.fit(collection, 48)
+    }
+  }, [selectElements])
   const selectElementsRef = useRef(selectElements)
   selectElementsRef.current = selectElements
   const fitChangedView = useRef(false)
@@ -987,6 +1004,7 @@ export function GraphWorkspace({
         setQuickSearchOpen(false)
         setQuickSearchQuery('')
         setQuickSearchIndex(0)
+        setCachedAnalytics(null)
         setDocumentSessionId(id => id + 1)
       }
       cy.elements().unselect()
@@ -1141,6 +1159,18 @@ export function GraphWorkspace({
       await writeTextFile(path, csv)
       setStatus(`Saved ${safeName}`)
       return `Saved ${suffix} CSV to ${path}`
+    }
+    if (format === 'graphml' || format === 'gexf') {
+      const exportDocument = graphExportDocument(currentDocument, options.scope, visibleElements, selectedIds)
+      if (!exportDocument.elements.length && options.scope && options.scope !== 'all') {
+        throw new Error('This export scope has no elements. Select nodes or reset the view.')
+      }
+      const xml = format === 'graphml' ? exportGraphML(exportDocument) : exportGEXF(exportDocument)
+      const safeName = sanitizeFileName(currentDocument.title || 'graph', format)
+      const path = graphAssetExportPath(documentPath, safeName, boot.prefs.workingDirectory)
+      await writeTextFile(path, xml)
+      setStatus(`Saved ${safeName}`)
+      return `Saved ${format.toUpperCase()} to ${path}`
     }
     return exportGraph({ format, options })
   }, [boot.prefs.workingDirectory, currentDocument, documentPath, exportGraph, selectedIds, visibleElements])
@@ -1604,7 +1634,19 @@ export function GraphWorkspace({
             </StatGrid>
           </Section>
 
-          <div hidden={activePanel !== 'Data'}><GraphData elements={currentDocument.elements} documentKey={stableDocumentKey} onCommand={onCommand} selected={selectedIds} onSelect={selectElements} /></div>
+          <div hidden={activePanel !== 'Data'}>
+            <GraphData
+              document={currentDocument}
+              elements={currentDocument.elements}
+              documentKey={stableDocumentKey}
+              onCommand={onCommand}
+              selected={selectedIds}
+              onSelect={selectElements}
+              proposal={proposal}
+              onPrepareProposal={prepareProposal}
+              onDiscardProposal={onDiscardProposal}
+            />
+          </div>
           <div hidden={activePanel !== 'Explore'}><GraphExplore key={stableDocumentKey} document={currentDocument} selectedIds={selectedIds} view={view} onView={changeExploreView} onSelect={selectElements} onCommand={onCommand} onFit={fit} onSaveView={saveView} onOpenView={openView} /></div>
           <Section hidden={activePanel !== 'Graph' || SAMPLE_GRAPHS.length === 0}>
             {SAMPLE_GRAPHS.length > 0 && <Details><Summary>Start from a sample</Summary>
@@ -2078,7 +2120,7 @@ export function GraphWorkspace({
           </Section>
 
           {activePanel === 'Export' && <GraphExport options={exportOptions} setOptions={setExportOptions} document={currentDocument} visibleElements={visibleElements} selectedIds={selectedIds} onExport={exportGraphUi} />}
-          {activePanel === 'Review' && <GraphReview document={currentDocument} elements={currentDocument.elements} directed={directed} selectedIds={selectedIds} onSelect={selectElements} />}
+          {activePanel === 'Review' && <GraphReview document={currentDocument} elements={currentDocument.elements} directed={directed} selectedIds={selectedIds} onSelect={selectElements} onFocus={focusElements} onCommand={onCommand} cachedAnalytics={cachedAnalytics} onCacheAnalytics={setCachedAnalytics} />}
           <PaneWidth {...compactPart(compact, 'hide')}>Pane width<input aria-label="Pane width" type="range" min={300} max={680} value={panelWidth} onChange={event => setPanelWidth(Number(event.target.value))} /></PaneWidth>
         </Panel>
         <GraphHost style={{ backgroundColor: safeColorString(drawnBackground, DEFAULT_GRAPH_STYLE.backgroundColor) }} {...compactPart(compact, 'host')}>

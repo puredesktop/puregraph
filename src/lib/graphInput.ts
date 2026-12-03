@@ -1,5 +1,6 @@
 import type { GraphElement } from './graphParser'
 import { validateElements } from './graphValidation'
+import { assertSafeXml, detectXmlGraphFormat, parseGEXF, parseGraphML } from './graphXml'
 
 function tableRows(text: string): string[][] {
   const first = text.split(/\r?\n/, 1)[0], delimiter = first.includes('\t') ? '\t' : first.includes(';') && !first.includes(',') ? ';' : ','
@@ -17,9 +18,26 @@ function tableRows(text: string): string[][] {
   return rows
 }
 /** Shared parser for pasted data, files, documents and assistant tools. Repairs are reported. */
-export function parseGraphInput(text: string): { elements: GraphElement[]; notes: string[] } {
+export function parseGraphInput(text: string): { elements: GraphElement[]; notes: string[]; directed?: boolean } {
   const clean = text.replace(/^\uFEFF/, '')
-  if (!clean.trim()) throw new Error('No data provided. Paste JSON or a table first.')
+  if (!clean.trim()) throw new Error('No data provided. Paste JSON, CSV, TSV, GraphML, or GEXF first.')
+  const trimmedStart = clean.trimStart()
+  if (trimmedStart.startsWith('<')) {
+    const xmlFormat = detectXmlGraphFormat(clean)
+    if (xmlFormat === 'graphml') {
+      const result = parseGraphML(clean)
+      return { elements: result.elements, notes: result.notes, directed: result.directed }
+    }
+    if (xmlFormat === 'gexf') {
+      const result = parseGEXF(clean)
+      return { elements: result.elements, notes: result.notes, directed: result.directed }
+    }
+    // Reject unsafe XML / DTD even if root tag is unfamiliar.
+    assertSafeXml(clean)
+    if (/^<\?xml\b/i.test(trimmedStart)) {
+      throw new Error('Unrecognized XML graph format. Expected GraphML (<graphml>) or GEXF (<gexf>).')
+    }
+  }
   let list: unknown[], table = false
   const notes: string[] = []
   if (/^\s*[\[{]/.test(clean)) {

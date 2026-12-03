@@ -203,8 +203,14 @@ function GraphDocumentApp({
           // new draft rather than binding autosave to a bare file.
           const preview = previewGraphImport(await readTextFile(path))
           if (ticket !== navigationRef.current || documentRef.current !== atStart) return
+          const baseDoc = defaultGraphDocument()
           await startGraph(
-            preview.document ?? { ...defaultGraphDocument(), title: graphTitleFromPath(path), elements: preview.elements },
+            preview.document ?? {
+              ...baseDoc,
+              title: graphTitleFromPath(path),
+              elements: preview.elements,
+              ...(preview.directed !== undefined ? { style: { ...baseDoc.style, directed: preview.directed } } : {}),
+            },
             `Imported ${name} as a new graph.`,
             true,
           )

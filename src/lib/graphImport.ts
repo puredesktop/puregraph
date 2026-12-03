@@ -3,7 +3,7 @@ import type { GraphElement } from './graphParser'
 import { isEdge, validateElements } from './graphCommands'
 
 import { parseGraphInput } from './graphInput'
-export function previewGraphImport(text: string): { elements: GraphElement[]; notes: string[]; document?: GraphDocument } {
+export function previewGraphImport(text: string): { elements: GraphElement[]; notes: string[]; document?: GraphDocument; directed?: boolean } {
   const clean = text.replace(/^\uFEFF/, '')
   const parsed = parseGraphInput(clean)
   if (/^\s*\{/.test(clean) && JSON.parse(clean).schemaVersion === 1) {
