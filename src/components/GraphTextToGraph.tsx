@@ -108,9 +108,13 @@ export function GraphTextToGraph({
   const [statusMessage, setStatusMessage] = useState('')
   const [errorMessage, setErrorMessage] = useState('')
   const extractionGenRef = useRef(0)
+  const extractAbortRef = useRef<AbortController | null>(null)
 
   const updateSourceText = (next: string) => {
     extractionGenRef.current++
+    extractAbortRef.current?.abort()
+    extractAbortRef.current = null
+    setExtracting(false)
     setSourceText(next)
     setExtraction(null)
     setSelectedNodeIds(new Set())
@@ -124,11 +128,17 @@ export function GraphTextToGraph({
     void checkOllamaStatus(1000, controller?.signal).then(status => {
       if (!controller?.signal.aborted) setOllama(status)
     })
-    return () => { controller?.abort() }
+    return () => {
+      controller?.abort()
+      extractAbortRef.current?.abort()
+    }
   }, [])
 
   async function runExtraction(mode: 'auto' | 'offline' = engineMode) {
     const ticket = ++extractionGenRef.current
+    extractAbortRef.current?.abort()
+    const controller = typeof AbortController === 'function' ? new AbortController() : null
+    extractAbortRef.current = controller
     const snapshotText = sourceText
     setExtracting(true)
     setExtraction(null)
@@ -138,6 +148,7 @@ export function GraphTextToGraph({
       const result = await extractGraphFromText(snapshotText, {
         mode,
         model: ollama?.selectedModel,
+        signal: controller?.signal,
       })
       if (ticket !== extractionGenRef.current) return
       setExtraction(result)
@@ -149,7 +160,10 @@ export function GraphTextToGraph({
       setExtraction(null)
       setErrorMessage(error instanceof Error ? error.message : String(error))
     } finally {
-      if (ticket === extractionGenRef.current) setExtracting(false)
+      if (ticket === extractionGenRef.current) {
+        if (extractAbortRef.current === controller) extractAbortRef.current = null
+        setExtracting(false)
+      }
     }
   }
 

@@ -163,4 +163,25 @@ describe('textToGraph offline extraction & proposal staging', () => {
       globalThis.fetch = originalFetch
     }
   })
+
+  it('allocates a fresh ID instead of silently merging onto an existing node with a different label', () => {
+    const liveDoc = {
+      ...defaultGraphDocument(),
+      elements: [
+        { group: 'nodes' as const, data: { id: 'sales', label: 'Legacy Sales' }, position: { x: 0, y: 0 } },
+      ],
+    }
+    const extracted = extractGraphOffline('Sales -> Billing : feeds')
+    const { title, commands } = buildTextToGraphCommands(liveDoc, extracted.nodes, extracted.edges, 'merge')
+    const proposal = createGraphProposal(liveDoc, title, commands)
+    const applied = acceptGraphProposal(liveDoc, proposal)
+
+    const nodes = applied.elements.filter(e => e.data.source === undefined)
+    expect(nodes).toHaveLength(3)
+    expect(nodes.find(n => n.data.id === 'sales')?.data.label).toBe('Legacy Sales')
+    const newSales = nodes.find(n => n.data.label === 'Sales')!
+    expect(newSales.data.id).not.toBe('sales')
+    const edge = applied.elements.find(e => e.data.source !== undefined)!
+    expect(edge.data.source).toBe(newSales.data.id)
+  })
 })

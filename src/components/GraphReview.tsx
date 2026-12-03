@@ -451,18 +451,25 @@ export function GraphReview({
     }
   }, [activeResult, analytics, applyAnalyticsDocument, isStale, onCommand, runAnalytics])
 
+  const isReviewEncoding = useCallback(
+    (enc: NonNullable<GraphDocument['encodings']>[number]) =>
+      enc.override === true && (
+        (enc.channel === 'nodeColor' && enc.field === 'community') ||
+        (enc.channel === 'nodeSize' && (enc.field === 'pageRank' || enc.field === 'betweenness'))
+      ),
+    [],
+  )
+
   const resetAnalyticsEncodings = useCallback(() => {
     if (!onCommand) return
-    const remaining = (document.encodings ?? []).filter(
-      enc => !(['community', 'pageRank', 'betweenness'].includes(enc.field)),
-    )
+    const remaining = (document.encodings ?? []).filter(enc => !isReviewEncoding(enc))
     onCommand([{ type: 'encodings', encodings: remaining }])
     setAnalyticsNote('Cleared analytics visual mappings.')
-  }, [document.encodings, onCommand])
+  }, [document.encodings, isReviewEncoding, onCommand])
 
-  const colorEncodingActive = document.encodings?.some(e => e.channel === 'nodeColor' && e.field === 'community') ?? false
-  const pageRankSizeActive = document.encodings?.some(e => e.channel === 'nodeSize' && e.field === 'pageRank') ?? false
-  const betweennessSizeActive = document.encodings?.some(e => e.channel === 'nodeSize' && e.field === 'betweenness') ?? false
+  const colorEncodingActive = document.encodings?.some(e => isReviewEncoding(e) && e.channel === 'nodeColor' && e.field === 'community') ?? false
+  const pageRankSizeActive = document.encodings?.some(e => isReviewEncoding(e) && e.channel === 'nodeSize' && e.field === 'pageRank') ?? false
+  const betweennessSizeActive = document.encodings?.some(e => isReviewEncoding(e) && e.channel === 'nodeSize' && e.field === 'betweenness') ?? false
 
   const sortedNodes = useMemo(() => {
     if (!activeResult) return []

@@ -402,8 +402,10 @@ export function parseGraphML(xmlText: string): XmlGraphImportResult {
     usedIds.add(id)
 
     const data: GraphElementData = { id }
-    let x: number | undefined
-    let y: number | undefined
+    let posX: number | undefined
+    let posY: number | undefined
+    let legacyX: number | undefined
+    let legacyY: number | undefined
 
     // Apply key defaults for nodes first.
     for (const def of keys.values()) {
@@ -411,9 +413,13 @@ export function parseGraphML(xmlText: string): XmlGraphImportResult {
         const attrKey = safeAttrKey(def.name)
         if (!attrKey || attrKey === 'id') continue
         const val = coerceTypedValue(def.defaultValue, def.type)
-        if (attrKey === 'x' && typeof val === 'number') x = val
-        else if (attrKey === 'y' && typeof val === 'number') y = val
-        else data[attrKey] = val
+        if (attrKey === 'puregraph:pos_x' && typeof val === 'number' && Number.isFinite(val)) posX = val
+        else if (attrKey === 'puregraph:pos_y' && typeof val === 'number' && Number.isFinite(val)) posY = val
+        else {
+          data[attrKey] = val
+          if (attrKey === 'x' && typeof val === 'number' && Number.isFinite(val)) legacyX = val
+          if (attrKey === 'y' && typeof val === 'number' && Number.isFinite(val)) legacyY = val
+        }
       }
     }
 
@@ -423,13 +429,23 @@ export function parseGraphML(xmlText: string): XmlGraphImportResult {
       const attrName = safeAttrKey(def?.name || keyId)
       if (!attrName || attrName === 'id' || attrName === 'source' || attrName === 'target') continue
       const coerced = coerceTypedValue(dataEl.text, def?.type)
-      if (attrName === 'x' && typeof coerced === 'number' && Number.isFinite(coerced)) {
-        x = coerced
-      } else if (attrName === 'y' && typeof coerced === 'number' && Number.isFinite(coerced)) {
-        y = coerced
+      if (attrName === 'puregraph:pos_x' && typeof coerced === 'number' && Number.isFinite(coerced)) {
+        posX = coerced
+      } else if (attrName === 'puregraph:pos_y' && typeof coerced === 'number' && Number.isFinite(coerced)) {
+        posY = coerced
       } else {
         data[attrName] = coerced
+        if (attrName === 'x' && typeof coerced === 'number' && Number.isFinite(coerced)) legacyX = coerced
+        if (attrName === 'y' && typeof coerced === 'number' && Number.isFinite(coerced)) legacyY = coerced
       }
+    }
+
+    const hasDedicatedPos = posX !== undefined && posY !== undefined
+    const x = hasDedicatedPos ? posX : legacyX
+    const y = hasDedicatedPos ? posY : legacyY
+    if (!hasDedicatedPos && legacyX !== undefined && legacyY !== undefined) {
+      delete data.x
+      delete data.y
     }
 
     if (data.label === undefined || data.label === '') {
@@ -456,8 +472,8 @@ export function parseGraphML(xmlText: string): XmlGraphImportResult {
     const data: GraphElementData = { source, target }
 
     const edgeDirectedAttr = getAttr(edgeEl, 'directed')?.trim().toLowerCase()
-    if (edgeDirectedAttr === 'true' || edgeDirectedAttr === 'false') {
-      const isEdgeDir = edgeDirectedAttr === 'true'
+    if (edgeDirectedAttr === 'true' || edgeDirectedAttr === 'false' || edgeDirectedAttr === '1' || edgeDirectedAttr === '0') {
+      const isEdgeDir = edgeDirectedAttr === 'true' || edgeDirectedAttr === '1'
       if (isEdgeDir !== directed) {
         throw new Error(
           `Mixed-direction GraphML graphs are not supported: edge "${rawId || `${source}->${target}`}" has directed="${edgeDirectedAttr}" inside an "${edgeDefault}" graph.`,
@@ -560,8 +576,8 @@ export function exportGraphML(rawDocument: GraphDocument): string {
     }
   }
   if (hasPositions) {
-    pushAttr(nodeAttrValues, 'x', 0.5)
-    pushAttr(nodeAttrValues, 'y', 0.5)
+    pushAttr(nodeAttrValues, 'puregraph:pos_x', 0.5)
+    pushAttr(nodeAttrValues, 'puregraph:pos_y', 0.5)
   }
 
   for (const edge of edges) {
@@ -583,7 +599,7 @@ export function exportGraphML(rawDocument: GraphDocument): string {
   for (const attr of [...nodeAttrValues.keys()].sort()) {
     const keyId = `n_${keyCounter++}`
     nodeKeyIds.set(attr, keyId)
-    const xmlType = attr === 'x' || attr === 'y' ? 'double' : inferXmlType(nodeAttrValues.get(attr)!)
+    const xmlType = attr === 'puregraph:pos_x' || attr === 'puregraph:pos_y' ? 'double' : inferXmlType(nodeAttrValues.get(attr)!)
     lines.push(`  <key id="${escapeXml(keyId)}" for="node" attr.name="${escapeXml(attr)}" attr.type="${xmlType}"/>`)
   }
 
@@ -607,11 +623,11 @@ export function exportGraphML(rawDocument: GraphDocument): string {
     const id = String(node.data.id ?? '')
     lines.push(`    <node id="${escapeXml(id)}">`)
     for (const [attr, keyId] of nodeKeyIds) {
-      if (attr === 'x' && node.position && Number.isFinite(node.position.x)) {
+      if (attr === 'puregraph:pos_x' && node.position && Number.isFinite(node.position.x)) {
         lines.push(`      <data key="${escapeXml(keyId)}">${escapeXml(node.position.x)}</data>`)
         continue
       }
-      if (attr === 'y' && node.position && Number.isFinite(node.position.y)) {
+      if (attr === 'puregraph:pos_y' && node.position && Number.isFinite(node.position.y)) {
         lines.push(`      <data key="${escapeXml(keyId)}">${escapeXml(node.position.y)}</data>`)
         continue
       }
@@ -686,9 +702,11 @@ export function parseGEXF(xmlText: string): XmlGraphImportResult {
   }
 
   const usedIds = new Set<string>()
+  const seenEdgeIds = new Set<string>()
   const nodes: GraphElement[] = []
   const edges: GraphElement[] = []
   const automaticEdges: GraphElement[] = []
+  let remappedCollidingEdges = 0
 
   const nodesContainer = childElements(graphEl, 'nodes')[0]
   const nodeEls = nodesContainer ? findDescendants(nodesContainer, 'node') : []
@@ -797,9 +815,19 @@ export function parseGEXF(xmlText: string): XmlGraphImportResult {
 
     const element: GraphElement = { group: 'edges', data }
     if (rawId) {
-      if (usedIds.has(rawId)) throw new Error(`Duplicate ID "${rawId}" in GEXF.`)
-      usedIds.add(rawId)
-      data.id = rawId
+      if (seenEdgeIds.has(rawId)) throw new Error(`Duplicate edge ID "${rawId}" in GEXF.`)
+      seenEdgeIds.add(rawId)
+      // GEXF scopes node and edge IDs separately; remap colliding edge IDs to satisfy PureGraph's shared namespace.
+      let finalId = rawId
+      if (usedIds.has(finalId)) {
+        const base = `edge-${rawId}`
+        finalId = base
+        let suffix = 2
+        while (usedIds.has(finalId) || seenEdgeIds.has(finalId)) finalId = `${base}-${suffix++}`
+        remappedCollidingEdges++
+      }
+      usedIds.add(finalId)
+      data.id = finalId
     } else {
       automaticEdges.push(element)
     }
@@ -813,6 +841,9 @@ export function parseGEXF(xmlText: string): XmlGraphImportResult {
     while (usedIds.has(candidate)) candidate = `${base}-${suffix++}`
     edge.data.id = candidate
     usedIds.add(candidate)
+  }
+  if (remappedCollidingEdges > 0) {
+    notes.push(`Remapped ${remappedCollidingEdges} GEXF edge ID${remappedCollidingEdges === 1 ? '' : 's'} that overlapped with node IDs.`)
   }
   if (automaticEdges.length) {
     notes.push(`Assigned stable IDs to ${automaticEdges.length} GEXF edge${automaticEdges.length === 1 ? '' : 's'} without IDs.`)

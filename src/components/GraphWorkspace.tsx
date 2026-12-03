@@ -1370,7 +1370,11 @@ export function GraphWorkspace({
         const doc = readLiveDocument()
         if (doc !== currentDocument) throw new Error('The open document changed while reading the file. Try again in the intended document.');
         if (doc.elements.length && !options.replace) throw new GraphToolError('Use replace: true to propose replacing this graph.')
-        return onPropose('Replace graph data', [{ type: 'replace', elements }])
+        const commands: GraphCommand[] = [{ type: 'replace', elements }]
+        if (options.directed !== undefined) {
+          commands.push({ type: 'style', style: { directed: options.directed } })
+        }
+        return onPropose('Replace graph data', commands)
       },
       loadSample: loadSampleById,
       readGraphFile,

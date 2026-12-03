@@ -569,7 +569,7 @@ function normalizeOllamaResponse(rawJson: unknown, model: string, sourceText: st
  */
 export async function extractGraphFromText(
   text: string,
-  options: { mode?: 'auto' | 'offline'; model?: string; timeoutMs?: number } = {},
+  options: { mode?: 'auto' | 'offline'; model?: string; timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<TextToGraphExtraction> {
   const clean = text.replace(/^\uFEFF/, '').trim()
   if (!clean) {
@@ -580,8 +580,15 @@ export async function extractGraphFromText(
     return extractGraphOffline(clean)
   }
 
+  if (options.signal?.aborted) {
+    throw new Error('Extraction cancelled.')
+  }
+
   // Always confirm against /api/tags that the target model is strictly local on-device.
-  const status = await checkOllamaStatus(1500)
+  const status = await checkOllamaStatus(1500, options.signal)
+  if (options.signal?.aborted) {
+    throw new Error('Extraction cancelled.')
+  }
   const requestedModel = options.model?.trim()
   const chosenModel = requestedModel
     ? (status.models.includes(requestedModel) ? requestedModel : undefined)
@@ -599,7 +606,13 @@ export async function extractGraphFromText(
     }
   }
 
+  const MAX_OLLAMA_CHARS = 6000
+  const truncatedForOllama = clean.length > MAX_OLLAMA_CHARS
+  const ollamaInput = truncatedForOllama ? clean.slice(0, MAX_OLLAMA_CHARS) : clean
+
   const controller = typeof AbortController === 'function' ? new AbortController() : null
+  const onExternalAbort = () => controller?.abort()
+  options.signal?.addEventListener('abort', onExternalAbort, { once: true })
   const timer = controller ? setTimeout(() => controller.abort(), options.timeoutMs ?? 20000) : null
 
   try {
@@ -609,7 +622,7 @@ export async function extractGraphFromText(
       'Do not invent entities or facts not present in the text. Every sourceQuote must be an exact substring copied from TEXT.',
       '',
       'TEXT:',
-      clean.slice(0, 6000),
+      ollamaInput,
     ].join('\n')
 
     const response = await fetch(`${OLLAMA_BASE_URL}/api/generate`, {
@@ -627,10 +640,20 @@ export async function extractGraphFromText(
     if (!response.ok) throw new Error(`Ollama returned HTTP ${response.status}`)
     const payload = (await response.json()) as { response?: string }
     const parsed = payload.response ? JSON.parse(payload.response) : null
-    const normalized = normalizeOllamaResponse(parsed, chosenModel, clean)
-    if (normalized) return normalized
+    const normalized = normalizeOllamaResponse(parsed, chosenModel, ollamaInput)
+    if (normalized) {
+      if (truncatedForOllama) {
+        normalized.notes.push(
+          `Note: input was ${clean.length} characters; Ollama processed the first ${MAX_OLLAMA_CHARS} characters. Switch to Offline rules to process full-length notes without truncation.`,
+        )
+      }
+      return normalized
+    }
     throw new Error('Ollama response did not contain valid nodes or edges.')
-  } catch {
+  } catch (error) {
+    if (options.signal?.aborted) {
+      throw new Error('Extraction cancelled.')
+    }
     const fallback = extractGraphOffline(clean)
     return {
       ...fallback,
@@ -642,6 +665,7 @@ export async function extractGraphFromText(
     }
   } finally {
     if (timer !== null) clearTimeout(timer)
+    options.signal?.removeEventListener('abort', onExternalAbort)
   }
 }
 
@@ -710,28 +734,56 @@ export function buildTextToGraphCommands(
     }
   }
 
-  // Merge mode: preserve existing nodes & edges, only add truly new elements with collision-free edge IDs.
+  // Merge mode: preserve existing nodes & edges. Match an existing node ONLY when its
+  // normalized label agrees (verified identity); otherwise allocate a fresh ID and remap edges.
   const existingIds = new Set(existingDocument.elements.map(el => el.data.id!))
-  const existingNodeIds = new Set(existingDocument.elements.filter(el => !isEdge(el)).map(el => el.data.id!))
+  const existingNodes = existingDocument.elements.filter(el => !isEdge(el))
+  const existingNodeById = new Map(existingNodes.map(el => [el.data.id!, el]))
+  const existingNodeIdByLabel = new Map<string, string>()
+  for (const existing of existingNodes) {
+    const key = normalizeEntityKey(String(existing.data.label ?? existing.data.id ?? ''))
+    if (key && !existingNodeIdByLabel.has(key)) {
+      existingNodeIdByLabel.set(key, existing.data.id!)
+    }
+  }
   const existingEdgeSigs = new Set(
     existingDocument.elements
       .filter(isEdge)
       .map(el => `${el.data.source}->${el.data.target}:${String(el.data.label ?? '').toLowerCase()}`),
   )
 
+  const resolvedNodeId = new Map<string, string>()
   const newElements: GraphElement[] = []
   const newNodeIds: string[] = []
 
   for (const node of nodes) {
-    if (existingNodeIds.has(node.id)) continue
-    if (existingIds.has(node.id)) continue // Existing edge uses this ID; skip to avoid conflict.
-    existingIds.add(node.id)
-    existingNodeIds.add(node.id)
-    newNodeIds.push(node.id)
+    const candidateLabelKey = normalizeEntityKey(node.label)
+    const sameIdExisting = existingNodeById.get(node.id)
+    if (
+      sameIdExisting &&
+      normalizeEntityKey(String(sameIdExisting.data.label ?? sameIdExisting.data.id ?? '')) === candidateLabelKey
+    ) {
+      resolvedNodeId.set(node.id, sameIdExisting.data.id!)
+      continue
+    }
+    const sameLabelExistingId = existingNodeIdByLabel.get(candidateLabelKey)
+    if (sameLabelExistingId) {
+      resolvedNodeId.set(node.id, sameLabelExistingId)
+      continue
+    }
+
+    // Allocate a fresh collision-free ID so a different entity never silently merges onto an unrelated node or edge ID.
+    let finalId = node.id
+    let suffix = 2
+    while (existingIds.has(finalId)) finalId = `${node.id}-${suffix++}`
+    existingIds.add(finalId)
+    existingNodeIdByLabel.set(candidateLabelKey, finalId)
+    resolvedNodeId.set(node.id, finalId)
+    newNodeIds.push(finalId)
     newElements.push({
       group: 'nodes',
       data: {
-        id: node.id,
+        id: finalId,
         label: node.label,
         category: node.category,
         ...(node.sourceQuote ? { sourceQuote: node.sourceQuote } : {}),
@@ -742,21 +794,24 @@ export function buildTextToGraphCommands(
 
   let addedEdges = 0
   for (const edge of validEdges) {
-    if (!existingNodeIds.has(edge.source) || !existingNodeIds.has(edge.target)) continue
-    const sig = `${edge.source}->${edge.target}:${edge.label.toLowerCase()}`
+    const src = resolvedNodeId.get(edge.source)
+    const tgt = resolvedNodeId.get(edge.target)
+    if (!src || !tgt || src === tgt) continue
+    const sig = `${src}->${tgt}:${edge.label.toLowerCase()}`
     if (existingEdgeSigs.has(sig)) continue
     existingEdgeSigs.add(sig)
-    let id = edge.id
+    const baseEdgeId = `${src}-${tgt}`
+    let id = baseEdgeId
     let suffix = 2
-    while (existingIds.has(id)) id = `${edge.id}-${suffix++}`
+    while (existingIds.has(id)) id = `${baseEdgeId}-${suffix++}`
     existingIds.add(id)
     addedEdges++
     newElements.push({
       group: 'edges',
       data: {
         id,
-        source: edge.source,
-        target: edge.target,
+        source: src,
+        target: tgt,
         label: edge.label,
         ...(edge.sourceQuote ? { sourceQuote: edge.sourceQuote } : {}),
         provenance: edge.provenance,

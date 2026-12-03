@@ -201,5 +201,39 @@ describe('GraphML & GEXF interchange + XML security', () => {
   </graph>
 </gexf>`
     expect(() => parseGEXF(mixedGexf)).toThrow(/Mixed-direction/i)
+
+    const numericMixedGraphML = `<?xml version="1.0" encoding="UTF-8"?>
+<graphml xmlns="http://graphml.graphdrawing.org/xmlns">
+  <graph id="g" edgedefault="directed">
+    <node id="a"/><node id="b"/>
+    <edge id="e1" source="a" target="b" directed="0"/>
+  </graph>
+</graphml>`
+    expect(() => parseGraphML(numericMixedGraphML)).toThrow(/Mixed-direction/i)
+  })
+
+  it('preserves user x/y node attributes separately from canvas coordinates and remaps GEXF overlapping edge IDs', () => {
+    const doc = sampleAnalyticsDoc(true)
+    doc.elements[0]!.data.x = 'custom-x'
+    doc.elements[0]!.data.y = 42
+    const xml = exportGraphML(doc)
+    const parsed = parseGraphML(xml)
+    const n1 = parsed.elements.find(el => el.data.id === 'n1')!
+    expect(n1.position).toEqual({ x: 120.5, y: -45.25 })
+    expect(n1.data.x).toBe('custom-x')
+    expect(n1.data.y).toBe(42)
+
+    const overlappingGexf = `<?xml version="1.0" encoding="UTF-8"?>
+<gexf xmlns="http://gexf.net/1.3" version="1.3">
+  <graph mode="static" defaultedgetype="directed">
+    <nodes><node id="0" label="Zero"/><node id="1" label="One"/></nodes>
+    <edges><edge id="0" source="0" target="1" label="links"/></edges>
+  </graph>
+</gexf>`
+    const parsedGexf = parseGEXF(overlappingGexf)
+    expect(parsedGexf.elements).toHaveLength(3)
+    const edge = parsedGexf.elements.find(el => el.data.source === '0')!
+    expect(edge.data.id).not.toBe('0')
+    expect(edge.data.target).toBe('1')
   })
 })

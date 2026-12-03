@@ -41,10 +41,10 @@ export interface GraphAnalyticsResult {
 
 function edgeWeight(element: GraphElement): number {
   const raw = element.data.weight
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return raw
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) return raw
   if (typeof raw === 'string' && raw.trim() !== '') {
     const parsed = Number(raw)
-    if (Number.isFinite(parsed) && parsed > 0) return parsed
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed
   }
   return 1
 }
@@ -85,6 +85,7 @@ export function computeLouvain(elements: GraphElement[]): {
     const v = idToIndex.get(String(edge.data.target ?? ''))
     if (u === undefined || v === undefined) continue
     const w = edgeWeight(edge)
+    if (w <= 0) continue
     if (u === v) {
       origSelfLoop[u] = (origSelfLoop[u] ?? 0) + 2 * w
       totalWeight2m += 2 * w
@@ -296,6 +297,7 @@ export function computePageRank(
     const v = idToIndex.get(String(edge.data.target ?? ''))
     if (u === undefined || v === undefined) continue
     const w = edgeWeight(edge)
+    if (w <= 0) continue
     outEdges[u]!.push({ to: v, w })
     outWeight[u] = (outWeight[u] ?? 0) + w
     if (!directed && u !== v) {

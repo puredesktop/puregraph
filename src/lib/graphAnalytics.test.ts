@@ -145,4 +145,11 @@ describe('graphAnalyticsCore', () => {
     expect(betw.get('iso_0')).toBe(0)
     expect(elapsed).toBeLessThan(500)
   })
+
+  it('preserves explicit zero weights instead of defaulting them to 1', () => {
+    const elements = makeGraph(['a', 'b', 'c'], [['a', 'b', 0], ['a', 'c', 1]])
+    const { pageRankByNodeId } = computePageRank(elements, { directed: true, damping: 0.85 })
+    // Edge a->b has weight 0, so c receives all of a's outgoing mass while b receives only teleportation/dangling share.
+    expect(pageRankByNodeId.get('c')!).toBeGreaterThan(pageRankByNodeId.get('b')! * 1.4)
+  })
 })
