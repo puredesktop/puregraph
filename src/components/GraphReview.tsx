@@ -311,24 +311,30 @@ export function GraphReview({
   const [sortBy, setSortBy] = useState<MetricSortKey>('pageRank')
   const [showAllNodes, setShowAllNodes] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
+  const currentSigRef = useRef(currentSig)
+  currentSigRef.current = currentSig
+  const documentRef = useRef(document)
+  documentRef.current = document
 
   useEffect(() => () => abortRef.current?.abort(), [])
 
-  const runAnalytics = useCallback(async (): Promise<GraphAnalyticsResult | null> => {
+  const runAnalytics = useCallback(async (): Promise<{ sig: string; result: GraphAnalyticsResult } | null> => {
     if (metrics.nodeCount === 0) return null
     abortRef.current?.abort()
     const controller = new AbortController()
     abortRef.current = controller
+    const startSig = currentSig
     setAnalyticsBusy(true)
     setAnalyticsError('')
     setAnalyticsNote('')
     try {
       const result = await computeGraphAnalyticsAsync(elements, { directed }, controller.signal)
-      setAnalytics({ sig: currentSig, result })
+      if (controller.signal.aborted) return null
+      setAnalytics({ sig: startSig, result })
       setAnalyticsNote(
         `Detected ${result.communityCount} communit${result.communityCount === 1 ? 'y' : 'ies'} (Q = ${result.modularity.toFixed(3)}) in ${result.computeMs} ms.`,
       )
-      return result
+      return { sig: startSig, result }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
       if (!msg.includes('cancelled')) setAnalyticsError(msg)
@@ -336,7 +342,7 @@ export function GraphReview({
     } finally {
       if (abortRef.current === controller) setAnalyticsBusy(false)
     }
-  }, [currentSig, directed, elements, metrics.nodeCount])
+  }, [currentSig, directed, elements, metrics.nodeCount, setAnalytics])
 
   const activeResult = analytics?.result ?? null
   const isStale = Boolean(analytics && analytics.sig !== currentSig)
@@ -352,61 +358,98 @@ export function GraphReview({
     return map
   }, [activeResult, document.style.backgroundColor])
 
-  const buildMetricWriteCommands = useCallback((result: GraphAnalyticsResult, clearField?: 'color' | 'size'): GraphCommand[] => {
-    return result.nodes.map(node => ({
-      type: 'update',
-      ids: [node.id],
-      data: {
-        community: node.communityLabel,
-        communityId: node.community,
-        pageRank: Number(node.pageRank.toFixed(6)),
-        betweenness: Number(node.betweenness.toFixed(6)),
-        ...(clearField === 'color' ? { color: undefined } : {}),
-        ...(clearField === 'size' ? { size: undefined } : {}),
-      },
-    }))
-  }, [])
+  /** Apply node analytics attributes + visual encoding in one O(N) pass without deleting manual color/size overrides. */
+  const applyAnalyticsDocument = useCallback((
+    baseDoc: GraphDocument,
+    result: GraphAnalyticsResult,
+    nextEncoding: NonNullable<GraphDocument['encodings']>[number],
+  ) => {
+    if (!onCommand) return
+    const nextElements = baseDoc.elements.map(element => {
+      if (element.data.source !== undefined) return element
+      const metric = result.byNodeId[String(element.data.id ?? '')]
+      if (!metric) return element
+      return {
+        ...element,
+        data: {
+          ...element.data,
+          community: metric.communityLabel,
+          communityId: metric.community,
+          pageRank: Number(metric.pageRank.toFixed(6)),
+          betweenness: Number(metric.betweenness.toFixed(6)),
+        },
+      }
+    })
+    const nextEncodings = [
+      ...(baseDoc.encodings ?? []).filter(enc => enc.channel !== nextEncoding.channel),
+      nextEncoding,
+    ]
+    const nextDoc: GraphDocument = {
+      ...baseDoc,
+      elements: nextElements,
+      encodings: nextEncodings,
+      style: { ...baseDoc.style, showLegend: true },
+    }
+    onCommand([{ type: 'document', document: nextDoc }])
+  }, [onCommand])
 
   const applyColorByCommunity = useCallback(async () => {
     if (!onCommand) return
-    const result = !activeResult || isStale ? await runAnalytics() : activeResult
-    if (!result || result.communityCount === 0) return
-    const bg = isHexColor(document.style.backgroundColor) ? document.style.backgroundColor : '#ffffff'
-    const palette = generateGraphPalette(result.communityCount, bg)
-    const values = Object.fromEntries(
-      result.communities.map((cluster, index) => [cluster.label, palette.colors[index] ?? palette.neutral]),
-    )
-    const nextEncodings = [
-      ...(document.encodings ?? []).filter(enc => enc.channel !== 'nodeColor'),
-      { channel: 'nodeColor' as const, field: 'community', values },
-    ]
-    onCommand([
-      ...buildMetricWriteCommands(result, 'color'),
-      { type: 'encodings', encodings: nextEncodings },
-      { type: 'style', style: { showLegend: true } },
-    ])
-    setAnalyticsNote(`Colored ${result.nodes.length} nodes across ${result.communityCount} Louvain communities.`)
-  }, [activeResult, buildMetricWriteCommands, document.encodings, document.style.backgroundColor, isStale, onCommand, runAnalytics])
+    const computed = !activeResult || isStale
+      ? await runAnalytics()
+      : { sig: analytics!.sig, result: activeResult }
+    if (!computed || computed.result.communityCount === 0) return
+    if (currentSigRef.current !== computed.sig) {
+      setAnalyticsError('The graph changed while analytics were running. Run analytics again before applying community colors.')
+      return
+    }
+    try {
+      const liveDoc = documentRef.current
+      const bg = isHexColor(liveDoc.style.backgroundColor) ? liveDoc.style.backgroundColor : '#ffffff'
+      const palette = generateGraphPalette(computed.result.communityCount, bg)
+      const values = Object.fromEntries(
+        computed.result.communities.map((cluster, index) => [cluster.label, palette.colors[index] ?? palette.neutral]),
+      )
+      applyAnalyticsDocument(liveDoc, computed.result, {
+        channel: 'nodeColor',
+        field: 'community',
+        values,
+        override: true,
+      })
+      setAnalyticsError('')
+      setAnalyticsNote(`Colored ${computed.result.nodes.length} nodes across ${computed.result.communityCount} Louvain communities.`)
+    } catch (error) {
+      setAnalyticsError(error instanceof Error ? error.message : String(error))
+    }
+  }, [activeResult, analytics, applyAnalyticsDocument, isStale, onCommand, runAnalytics])
 
   const applySizeByMetric = useCallback(async (field: 'pageRank' | 'betweenness') => {
     if (!onCommand) return
-    const result = !activeResult || isStale ? await runAnalytics() : activeResult
-    if (!result || result.nodes.length === 0) return
-    const nextEncodings = [
-      ...(document.encodings ?? []).filter(enc => enc.channel !== 'nodeSize'),
-      { channel: 'nodeSize' as const, field },
-    ]
-    onCommand([
-      ...buildMetricWriteCommands(result, 'size'),
-      { type: 'encodings', encodings: nextEncodings },
-      { type: 'style', style: { showLegend: true } },
-    ])
-    setAnalyticsNote(
-      field === 'pageRank'
-        ? `Sized ${result.nodes.length} nodes by PageRank centrality.`
-        : `Sized ${result.nodes.length} nodes by Brandes betweenness centrality.`,
-    )
-  }, [activeResult, buildMetricWriteCommands, document.encodings, isStale, onCommand, runAnalytics])
+    const computed = !activeResult || isStale
+      ? await runAnalytics()
+      : { sig: analytics!.sig, result: activeResult }
+    if (!computed || computed.result.nodes.length === 0) return
+    if (currentSigRef.current !== computed.sig) {
+      setAnalyticsError('The graph changed while analytics were running. Run analytics again before applying node sizing.')
+      return
+    }
+    try {
+      const liveDoc = documentRef.current
+      applyAnalyticsDocument(liveDoc, computed.result, {
+        channel: 'nodeSize',
+        field,
+        override: true,
+      })
+      setAnalyticsError('')
+      setAnalyticsNote(
+        field === 'pageRank'
+          ? `Sized ${computed.result.nodes.length} nodes by PageRank centrality.`
+          : `Sized ${computed.result.nodes.length} nodes by Brandes betweenness centrality.`,
+      )
+    } catch (error) {
+      setAnalyticsError(error instanceof Error ? error.message : String(error))
+    }
+  }, [activeResult, analytics, applyAnalyticsDocument, isStale, onCommand, runAnalytics])
 
   const resetAnalyticsEncodings = useCallback(() => {
     if (!onCommand) return

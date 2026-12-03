@@ -132,4 +132,17 @@ describe('graphAnalyticsCore', () => {
     controller.abort()
     await expect(computeGraphAnalyticsAsync(elements, {}, controller.signal)).rejects.toThrow(/cancelled/i)
   })
+
+  it('skips isolated nodes in Brandes betweenness without quadratic blowup', () => {
+    const isolated: GraphElement[] = Array.from({ length: 2000 }, (_, i) => ({
+      group: 'nodes',
+      data: { id: `iso_${i}`, label: `Node ${i}` },
+    }))
+    const start = performance.now()
+    const betw = computeBetweenness(isolated, { directed: false, normalized: true })
+    const elapsed = performance.now() - start
+    expect(betw.size).toBe(2000)
+    expect(betw.get('iso_0')).toBe(0)
+    expect(elapsed).toBeLessThan(500)
+  })
 })

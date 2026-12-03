@@ -113,7 +113,20 @@ export function GraphData({
       {preview.notes.map(note => <p key={note}>{note}</p>)}
       <p>Replace removes the current {elements.length} elements. Merge keeps existing elements with matching IDs and rejects conflicting edges.</p>
       <ControlRow>
-        <button onClick={() => run(() => { onCommand([{ type: 'replace', elements: mergeGraphElements(elements, preview.elements) }]); setPreview(null) })}>Merge into graph</button>
+        <button onClick={() => run(() => {
+          const hasExistingEdges = elements.some(isEdge)
+          if (preview.directed !== undefined && hasExistingEdges && document && document.style.directed !== preview.directed) {
+            throw new Error(
+              `Cannot merge ${preview.directed ? 'directed' : 'undirected'} edges into an existing ${document.style.directed ? 'directed' : 'undirected'} graph. Change edge direction in Style or use Replace graph.`,
+            )
+          }
+          const commands: GraphCommand[] = [{ type: 'replace', elements: mergeGraphElements(elements, preview.elements) }]
+          if (preview.directed !== undefined && !hasExistingEdges) {
+            commands.push({ type: 'style', style: { directed: preview.directed } })
+          }
+          onCommand(commands)
+          setPreview(null)
+        })}>Merge into graph</button>
         <button onClick={() => run(() => {
           const commands: GraphCommand[] = [preview.document ? { type: 'document', document: preview.document } : { type: 'replace', elements: preview.elements }]
           if (!preview.document && preview.directed !== undefined) {
@@ -134,6 +147,7 @@ export function GraphData({
     </IssueNotice>}
     {document && onPrepareProposal && onDiscardProposal && (
       <GraphTextToGraph
+        key={documentKey}
         document={document}
         proposal={proposal}
         onPrepareProposal={onPrepareProposal}

@@ -382,22 +382,18 @@ export function computeBetweenness(
   const cb = new Float64Array(n)
   const stack = new Int32Array(n)
   const queue = new Int32Array(n)
-  const dist = new Int32Array(n)
+  const dist = new Int32Array(n).fill(-1)
   const sigma = new Float64Array(n)
   const delta = new Float64Array(n)
   const pred: number[][] = Array.from({ length: n }, () => [])
 
   for (let s = 0; s < n; s++) {
+    // Isolated nodes cannot lie on or initiate any shortest paths.
+    if (adj[s]!.length === 0) continue
+
     let stackTop = 0
     let qHead = 0
     let qTail = 0
-
-    for (let i = 0; i < n; i++) {
-      pred[i]!.length = 0
-      dist[i] = -1
-      sigma[i] = 0
-      delta[i] = 0
-    }
 
     dist[s] = 0
     sigma[s] = 1
@@ -421,6 +417,7 @@ export function computeBetweenness(
       }
     }
 
+    const visitedCount = stackTop
     while (stackTop > 0) {
       const w = stack[--stackTop]!
       const sigmaW = sigma[w] ?? 0
@@ -434,6 +431,15 @@ export function computeBetweenness(
       if (w !== s) {
         cb[w] = (cb[w] ?? 0) + (delta[w] ?? 0)
       }
+    }
+
+    // Reset only nodes touched by this BFS traversal (avoids O(N^2) reset on sparse/disconnected graphs).
+    for (let k = 0; k < visitedCount; k++) {
+      const v = stack[k]!
+      dist[v] = -1
+      sigma[v] = 0
+      delta[v] = 0
+      pred[v]!.length = 0
     }
   }
 

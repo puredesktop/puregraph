@@ -86,4 +86,81 @@ describe('textToGraph offline extraction & proposal staging', () => {
     expect(applied.elements.filter(e => e.data.source !== undefined)).toHaveLength(2)
     expect(applied.elements.find(e => e.data.id === 'alice')?.position).toEqual({ x: 0, y: 0 })
   })
+
+  it('preserves single-char, digit-prefixed, Unicode endpoints, and avoids replace node/edge ID collisions', () => {
+    const ab = extractGraphOffline('A -> B')
+    expect(ab.nodes.map(n => n.label)).toEqual(['A', 'B'])
+    expect(ab.edges).toHaveLength(1)
+
+    const digits = extractGraphOffline('S3 -> 2FA')
+    expect(digits.nodes.map(n => n.label)).toEqual(['S3', '2FA'])
+
+    const unicode = extractGraphOffline('東京 -> 大阪')
+    expect(unicode.nodes).toHaveLength(2)
+    expect(unicode.nodes[0]!.id).not.toBe(unicode.nodes[1]!.id)
+    expect(unicode.edges).toHaveLength(1)
+
+    const collision = extractGraphOffline('Auth -> Billing\nAuth Billing -> Logs')
+    const allIds = [...collision.nodes.map(n => n.id), ...collision.edges.map(e => e.id)]
+    expect(new Set(allIds).size).toBe(allIds.length)
+    const { title, commands } = buildTextToGraphCommands(defaultGraphDocument(), collision.nodes, collision.edges, 'replace')
+    const proposal = createGraphProposal(defaultGraphDocument(), title, commands)
+    expect(proposal.next.elements).toHaveLength(allIds.length)
+  })
+
+  it('rejects cloud-backed Ollama models and never fabricates unverified quotes from Ollama responses', async () => {
+    const originalFetch = globalThis.fetch
+    // 1. Cloud-backed Ollama model should NOT receive user notes; must fall back to offline rules.
+    const cloudFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        models: [
+          { name: 'gpt-oss:cloud', size: 0, remote_host: 'https://ollama.com' },
+        ],
+      }),
+    })
+    globalThis.fetch = cloudFetch as unknown as typeof fetch
+    try {
+      const result = await extractGraphFromText('Auth -> Billing : verifies', { mode: 'auto' })
+      expect(result.engine).toBe('offline-fallback')
+      expect(cloudFetch).toHaveBeenCalledTimes(1) // Only /api/tags, never /api/generate!
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+
+    // 2. Local Ollama model response with fabricated/missing quote must be marked unverified (never substituted).
+    const localFetch = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          models: [{ name: 'gemma4:latest', size: 4_000_000_000 }],
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          response: JSON.stringify({
+            nodes: [
+              { id: 'auth', label: 'Auth', category: 'System', sourceQuote: 'Auth verifies Billing.' },
+              { id: 'billing', label: 'Billing', category: 'System', sourceQuote: 'Hallucinated quote not in text' },
+            ],
+            edges: [
+              { source: 'auth', target: 'billing', label: 'verifies' },
+            ],
+          }),
+        }),
+      })
+    globalThis.fetch = localFetch as unknown as typeof fetch
+    try {
+      const result = await extractGraphFromText('Auth verifies Billing.', { mode: 'auto' })
+      expect(result.engine).toBe('ollama')
+      expect(result.nodes.find(n => n.id === 'auth')?.sourceQuote).toBe('Auth verifies Billing.')
+      expect(result.nodes.find(n => n.id === 'billing')?.sourceQuote).toBe('')
+      expect(result.nodes.find(n => n.id === 'billing')?.unverifiedQuote).toBe(true)
+      expect(result.edges[0]?.sourceQuote).toBe('')
+      expect(result.edges[0]?.unverifiedQuote).toBe(true)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
 })

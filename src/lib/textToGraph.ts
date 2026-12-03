@@ -9,6 +9,7 @@ export interface CandidateNode {
   category: string
   sourceQuote: string
   provenance: string
+  unverifiedQuote?: boolean
 }
 
 export interface CandidateEdge {
@@ -18,6 +19,7 @@ export interface CandidateEdge {
   label: string
   sourceQuote: string
   provenance: string
+  unverifiedQuote?: boolean
 }
 
 export interface TextToGraphExtraction {
@@ -105,6 +107,7 @@ const ARROW_COLON_RE = /^(.+?)\s*(?:->|=>|→)\s*([^:()]+?)(?:\s*(?::\s*(.+)|\((
 
 const LEADING_STOPWORDS_RE = /^(?:the|a|an|our|this|that|these|those|each|every|all)\s+/i
 const TRAILING_PUNCT_RE = /[.;,!?]+$/g
+const LINE_LIST_PREFIX_RE = /^(?:[-*•]\s+|\d+[.)]\s+)/
 
 export function slugifyEntityId(label: string): string {
   const slug = label
@@ -115,9 +118,18 @@ export function slugifyEntityId(label: string): string {
   return slug || 'entity'
 }
 
-function cleanEntityPhrase(raw: string): string {
-  return raw
-    .replace(/^[-*•\d.)\s]+/, '')
+function normalizeEntityKey(label: string): string {
+  return label.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase()
+}
+
+function cleanEntityPhrase(raw: string, options: { preserveLeadingDigits?: boolean } = {}): string {
+  let cleaned = raw.trim()
+  if (!options.preserveLeadingDigits) {
+    cleaned = cleaned.replace(LINE_LIST_PREFIX_RE, '')
+  } else {
+    cleaned = cleaned.replace(/^[-*•]\s+/, '')
+  }
+  return cleaned
     .replace(/^["'`]+|["'`]+$/g, '')
     .replace(TRAILING_PUNCT_RE, '')
     .replace(LEADING_STOPWORDS_RE, '')
@@ -147,13 +159,28 @@ function truncateQuote(raw: string): string {
   return clean.length > 200 ? `${clean.slice(0, 197)}…` : clean
 }
 
-function splitCoordinatedObjects(phrase: string): string[] {
-  // Split "Auth, Billing, and Search" or "Auth and Billing" into individual entity labels.
+function normalizeForQuoteMatch(text: string): string {
+  return text.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase()
+}
+
+function verifyQuoteAgainstSource(quote: unknown, normalizedSource: string): string {
+  if (typeof quote !== 'string') return ''
+  const trimmed = quote.replace(/\s+/g, ' ').trim()
+  if (!trimmed) return ''
+  const normQuote = normalizeForQuoteMatch(trimmed)
+  if (!normQuote || !normalizedSource.includes(normQuote)) return ''
+  return truncateQuote(trimmed)
+}
+
+function splitCoordinatedObjects(phrase: string, options: { minLength?: number; preserveLeadingDigits?: boolean } = {}): string[] {
+  const minLength = options.minLength ?? 2
   const parts = phrase
     .split(/\s*,\s*(?:and\s+)?|\s+and\s+/i)
-    .map(cleanEntityPhrase)
-    .filter(p => p.length >= 2 && p.length <= 64)
-  return parts.length > 0 ? parts : [cleanEntityPhrase(phrase)].filter(Boolean)
+    .map(part => cleanEntityPhrase(part, { preserveLeadingDigits: options.preserveLeadingDigits }))
+    .filter(p => p.length >= minLength && p.length <= 64)
+  if (parts.length > 0) return parts
+  const fallback = cleanEntityPhrase(phrase, { preserveLeadingDigits: options.preserveLeadingDigits })
+  return fallback.length >= minLength ? [fallback] : []
 }
 
 function extractCapitalizedEntities(sentence: string): string[] {
@@ -164,13 +191,47 @@ function extractCapitalizedEntities(sentence: string): string[] {
   for (const m of matches) {
     const cleaned = cleanEntityPhrase(m)
     if (!cleaned || cleaned.length < 2 || skip.has(cleaned)) continue
-    const key = cleaned.toLowerCase()
+    const key = normalizeEntityKey(cleaned)
     if (!seen.has(key)) {
       seen.add(key)
       result.push(cleaned)
     }
   }
   return result
+}
+
+interface PendingEdgeDraft {
+  source: string
+  target: string
+  label: string
+  sourceQuote: string
+  provenance: string
+  unverifiedQuote?: boolean
+}
+
+function finalizeEdgeIds(nodes: CandidateNode[], rawEdges: PendingEdgeDraft[]): CandidateEdge[] {
+  // Reserve EVERY node ID first so no edge ID can ever collide with a later node ID.
+  const usedIds = new Set<string>(nodes.map(n => n.id))
+  const edges: CandidateEdge[] = []
+  for (const raw of rawEdges) {
+    const base = `${raw.source}-${raw.target}`
+    let id = base
+    let suffix = 2
+    while (usedIds.has(id)) {
+      id = `${base}-${suffix++}`
+    }
+    usedIds.add(id)
+    edges.push({
+      id,
+      source: raw.source,
+      target: raw.target,
+      label: raw.label,
+      sourceQuote: raw.sourceQuote,
+      provenance: raw.provenance,
+      ...(raw.unverifiedQuote ? { unverifiedQuote: true } : {}),
+    })
+  }
+  return edges
 }
 
 /**
@@ -184,41 +245,58 @@ export function extractGraphOffline(text: string): TextToGraphExtraction {
     throw new Error('Paste notes, sentences, or A -> B relationships to extract a graph.')
   }
 
-  const nodeMap = new Map<string, CandidateNode>()
-  const edgeMap = new Map<string, CandidateEdge>()
+  // Deduplicate nodes by normalized full label so distinct Unicode/punctuated names never collapse.
+  const nodeByLabelKey = new Map<string, CandidateNode>()
+  const usedNodeIds = new Set<string>()
+  const edgeDraftsByKey = new Map<string, PendingEdgeDraft>()
   const notes: string[] = []
 
-  const ensureNode = (rawLabel: string, sourceQuote: string, category?: string): CandidateNode | null => {
-    const label = cleanEntityPhrase(rawLabel)
-    if (!label || label.length < 2 || label.length > 80) return null
-    const id = slugifyEntityId(label)
-    const existing = nodeMap.get(id)
+  const allocateNodeId = (label: string): string => {
+    const base = slugifyEntityId(label)
+    let id = base
+    let suffix = 2
+    while (usedNodeIds.has(id)) id = `${base}-${suffix++}`
+    usedNodeIds.add(id)
+    return id
+  }
+
+  const ensureNode = (
+    rawLabel: string,
+    sourceQuote: string,
+    options: { category?: string; minLength?: number; preserveLeadingDigits?: boolean } = {},
+  ): CandidateNode | null => {
+    const minLength = options.minLength ?? 2
+    const label = cleanEntityPhrase(rawLabel, { preserveLeadingDigits: options.preserveLeadingDigits })
+    if (!label || label.length < minLength || label.length > 80) return null
+    const labelKey = normalizeEntityKey(label)
+    const existing = nodeByLabelKey.get(labelKey)
     if (existing) return existing
+    const id = allocateNodeId(label)
     const node: CandidateNode = {
       id,
       label,
-      category: category || inferCategory(label),
+      category: options.category || inferCategory(label),
       sourceQuote: truncateQuote(sourceQuote),
       provenance: 'Offline text extraction',
     }
-    nodeMap.set(id, node)
+    nodeByLabelKey.set(labelKey, node)
     return node
   }
 
-  const addEdge = (sourceLabel: string, targetLabel: string, relLabel: string, sourceQuote: string) => {
-    const src = ensureNode(sourceLabel, sourceQuote)
-    const tgt = ensureNode(targetLabel, sourceQuote)
+  const addEdge = (
+    sourceLabel: string,
+    targetLabel: string,
+    relLabel: string,
+    sourceQuote: string,
+    options: { minLength?: number; preserveLeadingDigits?: boolean } = {},
+  ) => {
+    const src = ensureNode(sourceLabel, sourceQuote, options)
+    const tgt = ensureNode(targetLabel, sourceQuote, options)
     if (!src || !tgt || src.id === tgt.id) return
     const cleanRel = relLabel.replace(/\s+/g, ' ').trim().toLowerCase()
     const key = `${src.id}->${tgt.id}:${cleanRel}`
-    if (edgeMap.has(key)) return
-    let id = `${src.id}-${tgt.id}`
-    let suffix = 2
-    while ([...edgeMap.values()].some(e => e.id === id) || nodeMap.has(id)) {
-      id = `${src.id}-${tgt.id}-${suffix++}`
-    }
-    edgeMap.set(key, {
-      id,
+    if (edgeDraftsByKey.has(key)) return
+    edgeDraftsByKey.set(key, {
       source: src.id,
       target: tgt.id,
       label: cleanRel,
@@ -238,19 +316,20 @@ export function extractGraphOffline(text: string): TextToGraphExtraction {
     const headingMatch = line.match(/^#{1,6}\s+(.+)$/)
     if (headingMatch) {
       activeHeading = cleanEntityPhrase(headingMatch[1]!)
-      if (activeHeading) ensureNode(activeHeading, line, 'Topic')
+      if (activeHeading) ensureNode(activeHeading, line, { category: 'Topic' })
       continue
     }
 
     const isBullet = /^[-*•]\s+/.test(line)
-    const strippedLine = line.replace(/^[-*•]\s+/, '').trim()
+    const strippedLine = line.replace(LINE_LIST_PREFIX_RE, '').trim()
 
     // 1. Explicit labeled arrow syntax: A --[label]--> B
     const labeledArrow = strippedLine.match(ARROW_LABELED_RE)
     if (labeledArrow) {
-      const targets = splitCoordinatedObjects(labeledArrow[3]!)
+      const arrowOpts = { minLength: 1, preserveLeadingDigits: true }
+      const targets = splitCoordinatedObjects(labeledArrow[3]!, arrowOpts)
       for (const target of targets) {
-        addEdge(labeledArrow[1]!, target, labeledArrow[2]!, line)
+        addEdge(labeledArrow[1]!, target, labeledArrow[2]!, line, arrowOpts)
       }
       continue
     }
@@ -258,10 +337,11 @@ export function extractGraphOffline(text: string): TextToGraphExtraction {
     // 2. Explicit arrow syntax: A -> B : label or A -> B (label) or A -> B
     const simpleArrow = strippedLine.match(ARROW_COLON_RE)
     if (simpleArrow) {
+      const arrowOpts = { minLength: 1, preserveLeadingDigits: true }
       const label = simpleArrow[3] || simpleArrow[4] || ''
-      const targets = splitCoordinatedObjects(simpleArrow[2]!)
+      const targets = splitCoordinatedObjects(simpleArrow[2]!, arrowOpts)
       for (const target of targets) {
-        addEdge(simpleArrow[1]!, target, label, line)
+        addEdge(simpleArrow[1]!, target, label, line, arrowOpts)
       }
       continue
     }
@@ -280,13 +360,12 @@ export function extractGraphOffline(text: string): TextToGraphExtraction {
         const subjectRaw = svMatch[1]!.trim()
         const verb = svMatch[2]!.trim().toLowerCase()
         const objectRaw = svMatch[3]!.trim()
-        // Reject overly long clause fragments as subjects (> 6 words).
-        const subjectWords = cleanEntityPhrase(subjectRaw).split(/\s+/).filter(Boolean)
+        const subjectWords = cleanEntityPhrase(subjectRaw, { preserveLeadingDigits: true }).split(/\s+/).filter(Boolean)
         if (subjectWords.length >= 1 && subjectWords.length <= 6) {
-          const targets = splitCoordinatedObjects(objectRaw)
+          const targets = splitCoordinatedObjects(objectRaw, { preserveLeadingDigits: true })
           for (const target of targets) {
             if (target.split(/\s+/).length <= 7) {
-              addEdge(subjectRaw, target, verb, sentence)
+              addEdge(subjectRaw, target, verb, sentence, { preserveLeadingDigits: true })
               matchedInLine = true
             }
           }
@@ -306,15 +385,15 @@ export function extractGraphOffline(text: string): TextToGraphExtraction {
 
     // 3. Markdown bullet under a heading if no explicit verb/arrow matched.
     if (!matchedInLine && isBullet && activeHeading) {
-      const item = cleanEntityPhrase(strippedLine)
+      const item = cleanEntityPhrase(strippedLine, { preserveLeadingDigits: true })
       if (item && item.split(/\s+/).length <= 6) {
-        addEdge(activeHeading, item, 'includes', line)
+        addEdge(activeHeading, item, 'includes', line, { preserveLeadingDigits: true })
       }
     }
   }
 
-  const extractedNodes = [...nodeMap.values()]
-  const extractedEdges = [...edgeMap.values()]
+  const extractedNodes = [...nodeByLabelKey.values()]
+  const extractedEdges = finalizeEdgeIds(extractedNodes, [...edgeDraftsByKey.values()])
 
   if (!extractedNodes.length) {
     throw new Error(
@@ -334,7 +413,27 @@ export function extractGraphOffline(text: string): TextToGraphExtraction {
   }
 }
 
-/** Probe loopback Ollama availability without blocking or throwing. */
+interface OllamaTagEntry {
+  name?: string
+  size?: number
+  remote_host?: string
+  remote_model?: string
+}
+
+/**
+ * Confirm an Ollama model from /api/tags is strictly on-device rather than a cloud-proxied model.
+ * Cloud-backed models listed by Ollama carry remote_host/remote_model, zero local size, or a :cloud tag.
+ */
+function isConfirmedLocalOllamaModel(entry: OllamaTagEntry): boolean {
+  const name = typeof entry.name === 'string' ? entry.name.trim() : ''
+  if (!name) return false
+  if (entry.remote_host || entry.remote_model) return false
+  if (/(?:^|[:\-])cloud$/i.test(name)) return false
+  if (typeof entry.size !== 'number' || !Number.isFinite(entry.size) || entry.size <= 0) return false
+  return true
+}
+
+/** Probe loopback Ollama availability for confirmed on-device models without blocking or throwing. */
 export async function checkOllamaStatus(timeoutMs = 1500, externalSignal?: AbortSignal): Promise<OllamaStatus> {
   if (typeof fetch !== 'function' || externalSignal?.aborted) return { available: false, models: [] }
   const controller = typeof AbortController === 'function' ? new AbortController() : null
@@ -347,10 +446,10 @@ export async function checkOllamaStatus(timeoutMs = 1500, externalSignal?: Abort
       signal: controller?.signal,
     })
     if (!response.ok) return { available: false, models: [] }
-    const body = (await response.json()) as { models?: Array<{ name?: string }> }
+    const body = (await response.json()) as { models?: OllamaTagEntry[] }
     const models = (body.models ?? [])
-      .map(m => (typeof m.name === 'string' ? m.name.trim() : ''))
-      .filter(Boolean)
+      .filter(isConfirmedLocalOllamaModel)
+      .map(m => m.name!.trim())
     return {
       available: models.length > 0,
       models,
@@ -370,23 +469,50 @@ function normalizeOllamaResponse(rawJson: unknown, model: string, sourceText: st
   if (!Array.isArray(obj.nodes) && !Array.isArray(obj.edges)) return null
 
   const provenance = `Ollama local extraction (${model})`
-  const nodeMap = new Map<string, CandidateNode>()
-  const edgeMap = new Map<string, CandidateEdge>()
+  const normalizedSource = normalizeForQuoteMatch(sourceText)
+  const nodeByLabelKey = new Map<string, CandidateNode>()
+  const nodeIdByRawRef = new Map<string, string>()
+  const usedNodeIds = new Set<string>()
+  const edgeDraftsByKey = new Map<string, PendingEdgeDraft>()
+
+  const allocateNodeId = (rawPreferred: string): string => {
+    const base = slugifyEntityId(rawPreferred)
+    let id = base
+    let suffix = 2
+    while (usedNodeIds.has(id)) id = `${base}-${suffix++}`
+    usedNodeIds.add(id)
+    return id
+  }
+
+  const ensureNode = (rawId: string, rawLabel: string, rawCategory: unknown, rawQuote: unknown): CandidateNode | null => {
+    const label = cleanEntityPhrase(rawLabel || rawId, { preserveLeadingDigits: true })
+    if (!label) return null
+    const labelKey = normalizeEntityKey(label)
+    const existing = nodeByLabelKey.get(labelKey)
+    if (existing) {
+      if (rawId) nodeIdByRawRef.set(normalizeEntityKey(rawId), existing.id)
+      return existing
+    }
+    const id = allocateNodeId(rawId || label)
+    const verifiedQuote = verifyQuoteAgainstSource(rawQuote, normalizedSource)
+    const node: CandidateNode = {
+      id,
+      label,
+      category: typeof rawCategory === 'string' && rawCategory.trim() ? rawCategory.trim() : inferCategory(label),
+      sourceQuote: verifiedQuote,
+      provenance,
+      ...(verifiedQuote ? {} : { unverifiedQuote: true }),
+    }
+    nodeByLabelKey.set(labelKey, node)
+    nodeIdByRawRef.set(labelKey, id)
+    if (rawId) nodeIdByRawRef.set(normalizeEntityKey(rawId), id)
+    return node
+  }
 
   for (const item of obj.nodes ?? []) {
     if (!item || typeof item !== 'object') continue
     const rec = item as Record<string, unknown>
-    const label = cleanEntityPhrase(String(rec.label || rec.id || ''))
-    if (!label) continue
-    const id = slugifyEntityId(String(rec.id || label))
-    if (nodeMap.has(id)) continue
-    nodeMap.set(id, {
-      id,
-      label,
-      category: typeof rec.category === 'string' && rec.category.trim() ? rec.category.trim() : inferCategory(label),
-      sourceQuote: truncateQuote(String(rec.sourceQuote || sourceText.slice(0, 140))),
-      provenance,
-    })
+    ensureNode(String(rec.id || '').trim(), String(rec.label || rec.id || '').trim(), rec.category, rec.sourceQuote)
   }
 
   for (const item of obj.edges ?? []) {
@@ -395,60 +521,51 @@ function normalizeOllamaResponse(rawJson: unknown, model: string, sourceText: st
     const rawSource = String(rec.source || '').trim()
     const rawTarget = String(rec.target || '').trim()
     if (!rawSource || !rawTarget) continue
-    const srcId = slugifyEntityId(rawSource)
-    const tgtId = slugifyEntityId(rawTarget)
-    if (srcId === tgtId) continue
-    if (!nodeMap.has(srcId)) {
-      nodeMap.set(srcId, {
-        id: srcId,
-        label: cleanEntityPhrase(rawSource) || srcId,
-        category: inferCategory(rawSource),
-        sourceQuote: truncateQuote(String(rec.sourceQuote || sourceText.slice(0, 140))),
-        provenance,
-      })
-    }
-    if (!nodeMap.has(tgtId)) {
-      nodeMap.set(tgtId, {
-        id: tgtId,
-        label: cleanEntityPhrase(rawTarget) || tgtId,
-        category: inferCategory(rawTarget),
-        sourceQuote: truncateQuote(String(rec.sourceQuote || sourceText.slice(0, 140))),
-        provenance,
-      })
-    }
+
+    const srcId =
+      nodeIdByRawRef.get(normalizeEntityKey(rawSource)) ??
+      ensureNode(rawSource, rawSource, undefined, rec.sourceQuote)?.id
+    const tgtId =
+      nodeIdByRawRef.get(normalizeEntityKey(rawTarget)) ??
+      ensureNode(rawTarget, rawTarget, undefined, rec.sourceQuote)?.id
+    if (!srcId || !tgtId || srcId === tgtId) continue
+
     const label = typeof rec.label === 'string' ? rec.label.trim() : ''
     const dedupeKey = `${srcId}->${tgtId}:${label.toLowerCase()}`
-    if (edgeMap.has(dedupeKey)) continue
-    let id = `${srcId}-${tgtId}`
-    let suffix = 2
-    while ([...edgeMap.values()].some(e => e.id === id) || nodeMap.has(id)) {
-      id = `${srcId}-${tgtId}-${suffix++}`
-    }
-    edgeMap.set(dedupeKey, {
-      id,
+    if (edgeDraftsByKey.has(dedupeKey)) continue
+    const verifiedQuote = verifyQuoteAgainstSource(rec.sourceQuote, normalizedSource)
+    edgeDraftsByKey.set(dedupeKey, {
       source: srcId,
       target: tgtId,
       label,
-      sourceQuote: truncateQuote(String(rec.sourceQuote || sourceText.slice(0, 140))),
+      sourceQuote: verifiedQuote,
       provenance,
+      ...(verifiedQuote ? {} : { unverifiedQuote: true }),
     })
   }
 
-  if (nodeMap.size === 0) return null
+  const nodes = [...nodeByLabelKey.values()]
+  if (nodes.length === 0) return null
+  const edges = finalizeEdgeIds(nodes, [...edgeDraftsByKey.values()])
+  const unverifiedCount = nodes.filter(n => n.unverifiedQuote).length + edges.filter(e => e.unverifiedQuote).length
+  const notes = [
+    `Extracted ${nodes.length} candidate nodes and ${edges.length} relationships via local Ollama (${model}).`,
+  ]
+  if (unverifiedCount > 0) {
+    notes.push(`${unverifiedCount} candidate${unverifiedCount === 1 ? '' : 's'} had no verbatim quote match and ${unverifiedCount === 1 ? 'is' : 'are'} marked unverified.`)
+  }
   return {
     engine: 'ollama',
     model,
-    nodes: [...nodeMap.values()],
-    edges: [...edgeMap.values()],
-    notes: [
-      `Extracted ${nodeMap.size} candidate nodes and ${edgeMap.size} relationships via local Ollama (${model}).`,
-    ],
+    nodes,
+    edges,
+    notes,
   }
 }
 
 /**
- * Extract candidate entities and relationships using loopback Ollama when available,
- * falling back seamlessly to the deterministic offline extractor.
+ * Extract candidate entities and relationships using confirmed local on-device Ollama
+ * when available, falling back seamlessly to the deterministic offline extractor.
  */
 export async function extractGraphFromText(
   text: string,
@@ -463,15 +580,20 @@ export async function extractGraphFromText(
     return extractGraphOffline(clean)
   }
 
+  // Always confirm against /api/tags that the target model is strictly local on-device.
   const status = await checkOllamaStatus(1500)
-  const chosenModel = options.model || status.selectedModel
+  const requestedModel = options.model?.trim()
+  const chosenModel = requestedModel
+    ? (status.models.includes(requestedModel) ? requestedModel : undefined)
+    : status.selectedModel
+
   if (!status.available || !chosenModel) {
     const fallback = extractGraphOffline(clean)
     return {
       ...fallback,
       engine: 'offline-fallback',
       notes: [
-        'Local Ollama (127.0.0.1:11434) was unavailable — used deterministic offline extractor instead.',
+        'No confirmed on-device Ollama model was available on 127.0.0.1:11434 — used deterministic offline extractor instead.',
         ...fallback.notes,
       ],
     }
@@ -483,8 +605,8 @@ export async function extractGraphFromText(
   try {
     const prompt = [
       'Extract a grounded entity-relationship graph strictly from the text below.',
-      'Return ONLY valid JSON matching: {"nodes":[{"id":"slug","label":"Name","category":"Type","sourceQuote":"exact quote"}],"edges":[{"source":"slug","target":"slug","label":"relation","sourceQuote":"exact quote"}]}.',
-      'Do not invent entities or facts not present in the text.',
+      'Return ONLY valid JSON matching: {"nodes":[{"id":"slug","label":"Name","category":"Type","sourceQuote":"exact verbatim substring from TEXT"}],"edges":[{"source":"slug","target":"slug","label":"relation","sourceQuote":"exact verbatim substring from TEXT"}]}.',
+      'Do not invent entities or facts not present in the text. Every sourceQuote must be an exact substring copied from TEXT.',
       '',
       'TEXT:',
       clean.slice(0, 6000),
@@ -541,31 +663,46 @@ export function buildTextToGraphCommands(
   const validEdges = edges.filter(e => selectedNodeIds.has(e.source) && selectedNodeIds.has(e.target))
 
   if (mode === 'replace') {
-    const elements: GraphElement[] = [
-      ...nodes.map<GraphElement>(node => ({
+    const usedIds = new Set<string>()
+    const nodeElements: GraphElement[] = []
+    const edgeElements: GraphElement[] = []
+
+    for (const node of nodes) {
+      if (usedIds.has(node.id)) continue
+      usedIds.add(node.id)
+      nodeElements.push({
         group: 'nodes',
         data: {
           id: node.id,
           label: node.label,
           category: node.category,
-          sourceQuote: node.sourceQuote,
+          ...(node.sourceQuote ? { sourceQuote: node.sourceQuote } : {}),
           provenance: node.provenance,
         },
-      })),
-      ...validEdges.map<GraphElement>(edge => ({
+      })
+    }
+
+    for (const edge of validEdges) {
+      let id = edge.id
+      let suffix = 2
+      while (usedIds.has(id)) id = `${edge.id}-${suffix++}`
+      usedIds.add(id)
+      edgeElements.push({
         group: 'edges',
         data: {
-          id: edge.id,
+          id,
           source: edge.source,
           target: edge.target,
           label: edge.label,
-          sourceQuote: edge.sourceQuote,
+          ...(edge.sourceQuote ? { sourceQuote: edge.sourceQuote } : {}),
           provenance: edge.provenance,
         },
-      })),
-    ]
+      })
+    }
+
+    const elements = [...nodeElements, ...edgeElements]
     return {
-      title: `Replace graph from text (${nodes.length} nodes, ${validEdges.length} edges)`,
+      title: `Replace graph from text (${nodeElements.length} nodes, ${edgeElements.length} edges)`,
       commands: [
         { type: 'replace', elements },
         { type: 'layout', name: 'cose' },
@@ -597,7 +734,7 @@ export function buildTextToGraphCommands(
         id: node.id,
         label: node.label,
         category: node.category,
-        sourceQuote: node.sourceQuote,
+        ...(node.sourceQuote ? { sourceQuote: node.sourceQuote } : {}),
         provenance: node.provenance,
       },
     })
@@ -621,7 +758,7 @@ export function buildTextToGraphCommands(
         source: edge.source,
         target: edge.target,
         label: edge.label,
-        sourceQuote: edge.sourceQuote,
+        ...(edge.sourceQuote ? { sourceQuote: edge.sourceQuote } : {}),
         provenance: edge.provenance,
       },
     })

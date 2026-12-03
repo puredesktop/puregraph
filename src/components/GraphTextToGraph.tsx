@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import styled from 'styled-components'
 import type { GraphCommand } from '../lib/graphCommands'
 import type { GraphDocument } from '../lib/graphDocument'
@@ -107,6 +107,17 @@ export function GraphTextToGraph({
   const [selectedEdgeIds, setSelectedEdgeIds] = useState<Set<string>>(new Set())
   const [statusMessage, setStatusMessage] = useState('')
   const [errorMessage, setErrorMessage] = useState('')
+  const extractionGenRef = useRef(0)
+
+  const updateSourceText = (next: string) => {
+    extractionGenRef.current++
+    setSourceText(next)
+    setExtraction(null)
+    setSelectedNodeIds(new Set())
+    setSelectedEdgeIds(new Set())
+    setStatusMessage('')
+    setErrorMessage('')
+  }
 
   useEffect(() => {
     const controller = typeof AbortController === 'function' ? new AbortController() : null
@@ -117,23 +128,28 @@ export function GraphTextToGraph({
   }, [])
 
   async function runExtraction(mode: 'auto' | 'offline' = engineMode) {
+    const ticket = ++extractionGenRef.current
+    const snapshotText = sourceText
     setExtracting(true)
+    setExtraction(null)
     setErrorMessage('')
     setStatusMessage('')
     try {
-      const result = await extractGraphFromText(sourceText, {
+      const result = await extractGraphFromText(snapshotText, {
         mode,
         model: ollama?.selectedModel,
       })
+      if (ticket !== extractionGenRef.current) return
       setExtraction(result)
       setSelectedNodeIds(new Set(result.nodes.map(n => n.id)))
       setSelectedEdgeIds(new Set(result.edges.map(e => e.id)))
       setStatusMessage(result.notes.join(' '))
     } catch (error) {
+      if (ticket !== extractionGenRef.current) return
       setExtraction(null)
       setErrorMessage(error instanceof Error ? error.message : String(error))
     } finally {
-      setExtracting(false)
+      if (ticket === extractionGenRef.current) setExtracting(false)
     }
   }
 
@@ -215,10 +231,7 @@ export function GraphTextToGraph({
         <textarea
           aria-label="Text to graph notes"
           value={sourceText}
-          onChange={event => {
-            setSourceText(event.target.value)
-            setErrorMessage('')
-          }}
+          onChange={event => updateSourceText(event.target.value)}
           placeholder={'Climate Warming accelerates Glacier Melt.\nGlacier Melt -> Sea Level Rise : drives'}
         />
       </label>
@@ -233,10 +246,7 @@ export function GraphTextToGraph({
         <button
           type="button"
           disabled={extracting}
-          onClick={() => {
-            setSourceText(EXAMPLE_TEXT_TO_GRAPH_NOTES)
-            setErrorMessage('')
-          }}
+          onClick={() => updateSourceText(EXAMPLE_TEXT_TO_GRAPH_NOTES)}
         >
           Insert example notes
         </button>
@@ -263,11 +273,7 @@ export function GraphTextToGraph({
           <button
             type="button"
             disabled={extracting}
-            onClick={() => {
-              setSourceText(EXAMPLE_TEXT_TO_GRAPH_NOTES)
-              setExtraction(null)
-              setStatusMessage('')
-            }}
+            onClick={() => updateSourceText(EXAMPLE_TEXT_TO_GRAPH_NOTES)}
           >
             Try the example notes
           </button>
@@ -306,7 +312,7 @@ export function GraphTextToGraph({
                 <CandidateMeta>
                   <strong>{node.label}</strong>
                   <small>Node · {node.category} · id: {node.id}</small>
-                  <QuoteText>“{node.sourceQuote}”</QuoteText>
+                  <QuoteText>{node.sourceQuote ? `“${node.sourceQuote}”` : 'Unverified quote (not found verbatim in source text)'}</QuoteText>
                 </CandidateMeta>
               </CandidateItem>
             ))}
@@ -328,7 +334,7 @@ export function GraphTextToGraph({
                     <small>
                       Relationship{endpointsSelected ? '' : ' · select both endpoint nodes to include it'}
                     </small>
-                    <QuoteText>“{edge.sourceQuote}”</QuoteText>
+                    <QuoteText>{edge.sourceQuote ? `“${edge.sourceQuote}”` : 'Unverified quote (not found verbatim in source text)'}</QuoteText>
                   </CandidateMeta>
                 </CandidateItem>
               )
@@ -337,7 +343,7 @@ export function GraphTextToGraph({
           <ControlRow>
             <button
               type="button"
-              disabled={staging || !!proposal || selectedNodeIds.size === 0}
+              disabled={extracting || staging || !!proposal || selectedNodeIds.size === 0}
               onClick={() => void stageProposal()}
             >
               {staging ? 'Staging…' : 'Stage proposal for review'}

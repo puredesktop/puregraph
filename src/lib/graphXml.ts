@@ -383,6 +383,9 @@ export function parseGraphML(xmlText: string): XmlGraphImportResult {
   if (!graphs.length) {
     throw new Error('GraphML file contains no <graph> element.')
   }
+  if (graphs.length > 1) {
+    throw new Error(`GraphML file contains ${graphs.length} <graph> elements; only single-graph GraphML files are supported.`)
+  }
   const graphEl = graphs[0]!
   const edgeDefault = (getAttr(graphEl, 'edgedefault') || 'directed').toLowerCase()
   const directed = edgeDefault !== 'undirected'
@@ -455,7 +458,11 @@ export function parseGraphML(xmlText: string): XmlGraphImportResult {
     const edgeDirectedAttr = getAttr(edgeEl, 'directed')?.trim().toLowerCase()
     if (edgeDirectedAttr === 'true' || edgeDirectedAttr === 'false') {
       const isEdgeDir = edgeDirectedAttr === 'true'
-      if (isEdgeDir !== directed) data.directed = isEdgeDir
+      if (isEdgeDir !== directed) {
+        throw new Error(
+          `Mixed-direction GraphML graphs are not supported: edge "${rawId || `${source}->${target}`}" has directed="${edgeDirectedAttr}" inside an "${edgeDefault}" graph.`,
+        )
+      }
     }
 
     for (const def of keys.values()) {
@@ -589,7 +596,12 @@ export function exportGraphML(rawDocument: GraphDocument): string {
   }
 
   const edgeDefault = document.style.directed ? 'directed' : 'undirected'
-  lines.push(`  <graph id="${escapeXml(document.title || 'graph')}" edgedefault="${edgeDefault}">`)
+  // GraphML <graph id> must be a valid XML NMTOKEN ([A-Za-z0-9._:-]+, no spaces).
+  const graphId = (document.title || 'graph')
+    .trim()
+    .replace(/[^A-Za-z0-9._:-]+/g, '_')
+    .replace(/^_+|_+$/g, '') || 'graph'
+  lines.push(`  <graph id="${escapeXml(graphId)}" edgedefault="${edgeDefault}">`)
 
   for (const node of nodes) {
     const id = String(node.data.id ?? '')
@@ -639,6 +651,9 @@ export function parseGEXF(xmlText: string): XmlGraphImportResult {
   if (!graphEl) throw new Error('GEXF file contains no <graph> element.')
 
   const defaultEdgeType = (getAttr(graphEl, 'defaultedgetype') || 'directed').toLowerCase()
+  if (defaultEdgeType === 'mutual') {
+    throw new Error('GEXF defaultedgetype="mutual" is not supported yet; use "directed" or "undirected".')
+  }
   const directed = defaultEdgeType !== 'undirected'
   const notes: string[] = []
 
@@ -751,9 +766,12 @@ export function parseGEXF(xmlText: string): XmlGraphImportResult {
     }
 
     const edgeTypeAttr = getAttr(edgeEl, 'type')?.trim().toLowerCase()
-    if (edgeTypeAttr === 'directed' || edgeTypeAttr === 'undirected') {
-      const isDir = edgeTypeAttr === 'directed'
-      if (isDir !== directed) data.directed = isDir
+    if (edgeTypeAttr === 'directed' || edgeTypeAttr === 'undirected' || edgeTypeAttr === 'mutual') {
+      if (edgeTypeAttr === 'mutual' || (edgeTypeAttr === 'directed') !== directed) {
+        throw new Error(
+          `Mixed-direction GEXF graphs are not supported: edge "${rawId || `${source}->${target}`}" has type="${edgeTypeAttr}" inside a "${defaultEdgeType}" graph.`,
+        )
+      }
     }
 
     for (const def of edgeAttrs.values()) {

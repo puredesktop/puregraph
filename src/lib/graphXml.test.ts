@@ -170,4 +170,36 @@ describe('GraphML & GEXF interchange + XML security', () => {
     expect(Object.prototype.hasOwnProperty.call(node.data, '__proto__')).toBe(false)
     expect(Object.prototype.hasOwnProperty.call(node.data, 'constructor')).toBe(false)
   })
+
+  it('exports schema-valid NMTOKEN GraphML graph id and rejects mixed-direction or multi-graph XML', () => {
+    const doc = sampleAnalyticsDoc(true)
+    const xml = exportGraphML(doc)
+    const match = xml.match(/<graph id="([^"]+)"/)
+    expect(match?.[1]).toMatch(/^[A-Za-z0-9._:-]+$/)
+
+    const mixedGraphML = `<?xml version="1.0" encoding="UTF-8"?>
+<graphml xmlns="http://graphml.graphdrawing.org/xmlns">
+  <graph id="g" edgedefault="directed">
+    <node id="a"/><node id="b"/>
+    <edge id="e1" source="a" target="b" directed="false"/>
+  </graph>
+</graphml>`
+    expect(() => parseGraphML(mixedGraphML)).toThrow(/Mixed-direction/i)
+
+    const multiGraphML = `<?xml version="1.0" encoding="UTF-8"?>
+<graphml xmlns="http://graphml.graphdrawing.org/xmlns">
+  <graph id="g1" edgedefault="directed"><node id="a"/></graph>
+  <graph id="g2" edgedefault="directed"><node id="b"/></graph>
+</graphml>`
+    expect(() => parseGraphML(multiGraphML)).toThrow(/single-graph/i)
+
+    const mixedGexf = `<?xml version="1.0" encoding="UTF-8"?>
+<gexf xmlns="http://gexf.net/1.3" version="1.3">
+  <graph mode="static" defaultedgetype="directed">
+    <nodes><node id="a" label="A"/><node id="b" label="B"/></nodes>
+    <edges><edge id="e1" source="a" target="b" type="undirected"/></edges>
+  </graph>
+</gexf>`
+    expect(() => parseGEXF(mixedGexf)).toThrow(/Mixed-direction/i)
+  })
 })

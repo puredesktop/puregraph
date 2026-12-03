@@ -1,13 +1,18 @@
 import type { GraphDocument } from './graphDocument'
 import { SUPPORTED_NODE_SHAPES } from '../constants'
-export interface GraphEncoding { channel: 'nodeSize' | 'nodeColor' | 'nodeShape' | 'edgeWidth'; field: string; values?: Record<string, string> }
+export interface GraphEncoding { channel: 'nodeSize' | 'nodeColor' | 'nodeShape' | 'edgeWidth'; field: string; values?: Record<string, string>; override?: boolean }
 export function normalizeEncodings(value: unknown): GraphEncoding[] {
   if (!Array.isArray(value)) return []
   const seen = new Set<string>()
   return value.filter(item => {
     if (!item || !['nodeSize', 'nodeColor', 'nodeShape', 'edgeWidth'].includes(item.channel) || typeof item.field !== 'string' || !item.field.trim() || seen.has(item.channel)) return false
     seen.add(item.channel); return true
-  }).map(item => ({ channel: item.channel, field: item.field, ...(item.values && typeof item.values === 'object' ? { values: Object.fromEntries(Object.entries(item.values).filter(([, value]) => typeof value === 'string' && (item.channel === 'nodeColor' ? /^#[0-9a-f]{6}$/i.test(value) : SUPPORTED_NODE_SHAPES.includes(value as typeof SUPPORTED_NODE_SHAPES[number])))) as Record<string, string> } : {}) }))
+  }).map(item => ({
+    channel: item.channel,
+    field: item.field,
+    ...(item.override === true ? { override: true } : {}),
+    ...(item.values && typeof item.values === 'object' ? { values: Object.fromEntries(Object.entries(item.values).filter(([, value]) => typeof value === 'string' && (item.channel === 'nodeColor' ? /^#[0-9a-f]{6}$/i.test(value) : SUPPORTED_NODE_SHAPES.includes(value as typeof SUPPORTED_NODE_SHAPES[number])))) as Record<string, string> } : {}),
+  }))
 }
 export function isNumericEncodingValue(value: unknown): boolean {
   if (typeof value === 'boolean' || value === null || value === undefined || value === '') return false
@@ -29,7 +34,7 @@ export function encodedGraphDocument(document: GraphDocument): GraphDocument {
     for (const element of next.elements) {
       if ((element.data.source !== undefined) !== (encoding.channel === 'edgeWidth')) continue
       const field = encoding.channel === 'nodeSize' ? 'size' : encoding.channel === 'nodeColor' ? 'color' : encoding.channel === 'nodeShape' ? 'shape' : 'width'
-      if (element.data[field] !== undefined && element.data[field] !== null && element.data[field] !== '') continue
+      if (!encoding.override && element.data[field] !== undefined && element.data[field] !== null && element.data[field] !== '') continue
       const value = element.data[encoding.field]
       if (value === undefined || value === null || value === '') continue
       if (encoding.values) { const mapped = encoding.values[String(value)]; if (mapped) element.data[field] = mapped }
