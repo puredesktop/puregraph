@@ -36,6 +36,23 @@ export interface OllamaStatus {
   selectedModel?: string
 }
 
+import { bridge } from '@purescience/platform-bridge/client'
+
+function isLoopbackPageOrigin(): boolean {
+  if (typeof window === 'undefined' || !window.location) return true
+  const host = (window.location.hostname || '').toLowerCase()
+  return host === '' || host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]'
+}
+
+function canUseHostLocalModelsBridge(): boolean {
+  try {
+    const meta = bridge.getMeta()
+    return Boolean(meta && Array.isArray(meta.methods) && meta.methods.includes('localModels.list'))
+  } catch {
+    return false
+  }
+}
+
 const OLLAMA_BASE_URL = 'http://127.0.0.1:11434'
 
 const RELATION_VERBS = [
@@ -433,9 +450,36 @@ function isConfirmedLocalOllamaModel(entry: OllamaTagEntry): boolean {
   return true
 }
 
-/** Probe loopback Ollama availability for confirmed on-device models without blocking or throwing. */
+/** Probe local Ollama availability via host bridge (or loopback when running locally) without blocking or throwing. */
 export async function checkOllamaStatus(timeoutMs = 1500, externalSignal?: AbortSignal): Promise<OllamaStatus> {
-  if (typeof fetch !== 'function' || externalSignal?.aborted) return { available: false, models: [] }
+  if (externalSignal?.aborted) return { available: false, models: [] }
+
+  // Prefer the PureDesktop host bridge when available (works cleanly over LAN HTTP without CORS or phone-loopback calls).
+  if (canUseHostLocalModelsBridge()) {
+    try {
+      const list = (await bridge.call('localModels.list', [])) as Array<{ name?: string; id?: string; isEmbedding?: boolean }>
+      if (Array.isArray(list)) {
+        const models = list
+          .filter(m => m && !m.isEmbedding && typeof (m.name || m.id) === 'string')
+          .map(m => String(m.name || m.id).replace(/^local:/i, '').trim())
+          .filter(Boolean)
+        return {
+          available: models.length > 0,
+          models,
+          selectedModel: models[0],
+        }
+      }
+    } catch {
+      // Fall through only on loopback origins.
+    }
+  }
+
+  // Never issue cross-origin fetches to 127.0.0.1:11434 from a non-loopback LAN/remote origin (fails CORS and targets the client device).
+  if (!isLoopbackPageOrigin()) {
+    return { available: false, models: [] }
+  }
+
+  if (typeof fetch !== 'function') return { available: false, models: [] }
   const controller = typeof AbortController === 'function' ? new AbortController() : null
   const onExternalAbort = () => controller?.abort()
   externalSignal?.addEventListener('abort', onExternalAbort, { once: true })
@@ -625,21 +669,31 @@ export async function extractGraphFromText(
       ollamaInput,
     ].join('\n')
 
-    const response = await fetch(`${OLLAMA_BASE_URL}/api/generate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: chosenModel,
-        prompt,
-        format: 'json',
-        stream: false,
-      }),
-      signal: controller?.signal,
-    })
-
-    if (!response.ok) throw new Error(`Ollama returned HTTP ${response.status}`)
-    const payload = (await response.json()) as { response?: string }
-    const parsed = payload.response ? JSON.parse(payload.response) : null
+    let responseText = ''
+    if (canUseHostLocalModelsBridge()) {
+      const bridged = (await bridge.call('localModels.generate', [
+        { model: chosenModel, prompt, format: 'json', jsonMode: true },
+      ])) as { text?: string; response?: string } | string
+      responseText = typeof bridged === 'string' ? bridged : String(bridged?.text ?? bridged?.response ?? '')
+    } else if (isLoopbackPageOrigin()) {
+      const response = await fetch(`${OLLAMA_BASE_URL}/api/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: chosenModel,
+          prompt,
+          format: 'json',
+          stream: false,
+        }),
+        signal: controller?.signal,
+      })
+      if (!response.ok) throw new Error(`Ollama returned HTTP ${response.status}`)
+      const payload = (await response.json()) as { response?: string }
+      responseText = payload.response ?? ''
+    } else {
+      throw new Error('Local model bridge unavailable on non-loopback origin.')
+    }
+    const parsed = responseText ? JSON.parse(responseText) : null
     const normalized = normalizeOllamaResponse(parsed, chosenModel, ollamaInput)
     if (normalized) {
       if (truncatedForOllama) {
